@@ -274,7 +274,25 @@ grant select, update on public.orders to authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
 
 
--- ---------- 7. JADIKAN AKUN KAMU ADMIN ----------
+-- ---------- 7. PENGAMAN PROFIL ----------
+create or replace function public.ensure_profile()
+returns public.profiles language plpgsql security definer set search_path = public as $$
+declare v public.profiles%rowtype;
+begin
+  if auth.uid() is null then raise exception 'Silakan login terlebih dahulu'; end if;
+  insert into public.profiles (id, email, full_name, phone)
+  select u.id, u.email, u.raw_user_meta_data->>'full_name', u.raw_user_meta_data->>'phone'
+  from auth.users u where u.id = auth.uid()
+  on conflict (id) do nothing;
+  select * into v from public.profiles where id = auth.uid();
+  return v;
+end;
+$$;
+revoke execute on function public.ensure_profile() from public, anon;
+grant execute on function public.ensure_profile() to authenticated;
+
+
+-- ---------- 8. JADIKAN AKUN KAMU ADMIN ----------
 -- Daftar dulu lewat halaman #/register di website, lalu jalankan baris ini
 -- (ganti emailnya) di SQL Editor:
 --

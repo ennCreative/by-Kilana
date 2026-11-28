@@ -29,7 +29,9 @@ const API = (() => {
   const friendly = (err) => {
     const m = (err && (err.message || err.error_description)) || String(err);
     if (/Invalid login credentials/i.test(m)) return "Email atau password salah.";
-    if (/Email not confirmed/i.test(m)) return "Email belum diverifikasi. Cek kotak masuk email kamu.";
+    if (/Email not confirmed/i.test(m)) return "Email belum diverifikasi. Cek kotak masuk (atau folder Spam) email kamu, lalu klik link verifikasinya.";
+    if (/rate limit|over_email_send_rate_limit|429/i.test(m)) return "Server sedang sibuk mengirim email verifikasi. Coba lagi beberapa menit lagi, atau hubungi admin lewat WhatsApp.";
+    if (/Unable to validate email|invalid format|email address .* is invalid/i.test(m)) return "Format email tidak valid. Periksa lagi penulisannya (contoh: nama@gmail.com).";
     if (/already registered|already been registered/i.test(m)) return "Email sudah terdaftar. Silakan login.";
     if (/Password should be/i.test(m)) return "Password minimal 6 karakter.";
     if (/duplicate key/i.test(m)) return "ID/slug produk sudah dipakai produk lain.";
@@ -53,7 +55,10 @@ const API = (() => {
       if (!user) return null;
       const { data, error } = await sb.from("profiles").select("*").eq("id", user.id).maybeSingle();
       if (error) fail(error);
-      return data || { id: user.id, email: user.email, role: "customer" };
+      if (data) return data;
+      // profil belum ada (mis. terhapus) -> buat otomatis
+      const fix = await sb.rpc("ensure_profile");
+      return fix.data || { id: user.id, email: user.email, role: "customer" };
     }
 
     return {
