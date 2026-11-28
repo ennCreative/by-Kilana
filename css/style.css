@@ -380,3 +380,9 @@ th { background: var(--paper-2); font-size: .85rem; }
 @media (max-width: 400px) {
   .header-actions .icon-btn { width: 36px; }
 }
+
+/* ---------- Logo "by Kilana" ---------- */
+.logo { gap: 5px; align-items: baseline; }
+.logo .logo-by { font-family: var(--serif); font-style: italic; font-weight: 400; font-size: .62em; letter-spacing: 0; text-transform: none; color: var(--wine-700); }
+.logo-footer .logo-by { color: var(--orange-300); }
+@media (max-width: 480px) { .logo .logo-by { display: inline; } }

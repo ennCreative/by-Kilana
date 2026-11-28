@@ -1,6 +1,6 @@
 // ===== Pengaturan toko — ubah sesuai kebutuhan =====
 const STORE_CONFIG = {
-  name: "e-Commerce by Kilana",
+  name: "by Kilana",
   brand: "Kilana",
 
   // ---- Backend Supabase ----

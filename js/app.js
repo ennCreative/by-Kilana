@@ -1,4 +1,4 @@
-/* e-Commerce by Kilana — single page app (hash router).
+/* by Kilana — single page app (hash router).
    Data & login lewat API (js/api.js): Supabase atau mode demo. */
 (() => {
   "use strict";
@@ -510,7 +510,7 @@
 
   function authShell(inner) {
     return `<section class="container section"><div class="auth">
-      <div class="auth-side"><div class="logo">Kilana<span>e-Commerce</span></div>
+      <div class="auth-side"><div class="logo"><span class="logo-by">by</span>Kilana</div>
         <p>Masuk untuk belanja, simpan alamat, dan lacak status pesananmu.</p>
         <ul class="hero-points col"><li>Checkout lebih cepat</li><li>Riwayat pesanan tersimpan</li><li>Voucher khusus member</li></ul></div>
       <div class="auth-card">${inner}</div></div></section>`;

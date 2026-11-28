@@ -1,6 +1,6 @@
-# e-Commerce by Kilana
+# by Kilana
 
-Toko online pakaian berbasis web statis (HTML, CSS, JavaScript murni), dengan backend **Supabase** untuk login pembeli, upload produk oleh admin, dan penyimpanan pesanan. Bisa di-deploy ke **GitHub Pages**.
+Toko online pakaian **by Kilana** berbasis web statis (HTML, CSS, JavaScript murni), dengan backend **Supabase** untuk login pembeli, upload produk oleh admin, dan penyimpanan pesanan. Bisa di-deploy ke **GitHub Pages**.
 
 ## Fitur
 **Pembeli**
@@ -72,7 +72,7 @@ python3 -m http.server 8000
 ```bash
 git init
 git add .
-git commit -m "e-Commerce by Kilana"
+git commit -m "by Kilana"
 git branch -M main
 git remote add origin https://github.com/<username>/<nama-repo>.git
 git push -u origin main
