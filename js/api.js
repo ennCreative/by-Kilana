@@ -158,11 +158,11 @@ const API = (() => {
         if (error) fail(error);
         return data;
       },
-      async submitPayment(order, amount, blob, userId) {
+      async submitPayment(order, amount, blob, userId, check, detected) {
         const path = `${userId}/${order.id}-${Date.now()}.jpg`;
         const up = await sb.storage.from("payment-proofs").upload(path, blob, { contentType: "image/jpeg" });
         if (up.error) fail(up.error);
-        const { data, error } = await sb.rpc("submit_payment", { p_order_id: order.id, p_amount: amount, p_proof_path: path });
+        const { data, error } = await sb.rpc("submit_payment", { p_order_id: order.id, p_amount: amount, p_proof_path: path, p_check: check || null, p_detected: detected && detected.length ? detected.slice(0, 20) : null });
         if (error) fail(error);
         return data;
       },
@@ -328,7 +328,7 @@ const API = (() => {
         const me = currentUser(); const o = read("orders", []).find((x) => x.id === id);
         return o && me && (o.user_id === me.id || me.role === "admin") ? o : null;
       },
-      async submitPayment(order, amount, blob) {
+      async submitPayment(order, amount, blob, userId, check, detected) {
         await wait();
         const me = currentUser(); if (!me) fail("Silakan login terlebih dahulu");
         const orders = read("orders", []); const o = orders.find((x) => x.id === order.id && x.user_id === me.id);
@@ -337,7 +337,9 @@ const API = (() => {
         const rp = (n) => "Rp " + Math.round(n).toLocaleString("id-ID");
         if (amount !== o.total) fail(`PEMBAYARAN DITOLAK: nominal ${rp(amount)} tidak sesuai tagihan ${rp(o.total)}`);
         o.payment_proof = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
-        Object.assign(o, { payment_status: "menunggu_verifikasi", paid_amount: amount, payment_note: null, paid_at: new Date().toISOString() });
+        if (check === "cocok" && !(detected || []).includes(o.total)) fail(`PEMBAYARAN DITOLAK: nominal pada bukti tidak sesuai tagihan ${rp(o.total)}`);
+        Object.assign(o, { payment_status: "menunggu_verifikasi", paid_amount: amount, payment_note: null, paid_at: new Date().toISOString(),
+          proof_check: check === "cocok" ? "cocok" : "tidak_dicek", proof_amounts: (detected || []).slice(0, 20) });
         write("orders", orders);
         return o;
       },

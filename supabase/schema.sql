@@ -335,9 +335,20 @@ create or replace function public.rupiah(n integer) returns text language sql im
   select 'Rp ' || replace(to_char(coalesce(n, 0), 'FM999,999,999,999'), ',', '.');
 $$;
 
+-- Hasil baca otomatis (OCR) bukti bayar dari browser
+alter table public.orders
+  add column if not exists proof_check text,
+  add column if not exists proof_amounts integer[];
+alter table public.orders drop constraint if exists orders_proof_check_check;
+alter table public.orders add constraint orders_proof_check_check
+  check (proof_check is null or proof_check in ('cocok', 'tidak_dicek'));
+
 -- Pembeli kirim bukti bayar. Nominal harus PERSIS sama dengan tagihan, kalau tidak -> ditolak.
-create or replace function public.submit_payment(p_order_id text, p_amount integer, p_proof_path text)
-returns public.orders language plpgsql security definer set search_path = public as $$
+drop function if exists public.submit_payment(text, integer, text);
+create or replace function public.submit_payment(
+  p_order_id text, p_amount integer, p_proof_path text,
+  p_check text default null, p_detected integer[] default null
+) returns public.orders language plpgsql security definer set search_path = public as $$
 declare v public.orders%rowtype;
 begin
   if auth.uid() is null then raise exception 'Silakan login terlebih dahulu'; end if;
@@ -350,20 +361,25 @@ begin
   if p_amount is null or p_amount <> v.total then
     raise exception 'PEMBAYARAN DITOLAK: nominal % tidak sesuai tagihan %', public.rupiah(p_amount), public.rupiah(v.total);
   end if;
+  if p_check = 'cocok' and (p_detected is null or not (v.total = any (p_detected))) then
+    raise exception 'PEMBAYARAN DITOLAK: nominal pada bukti tidak sesuai tagihan %', public.rupiah(v.total);
+  end if;
   if p_proof_path is null or split_part(p_proof_path, '/', 1) <> auth.uid()::text
      or not exists (select 1 from storage.objects where bucket_id = 'payment-proofs' and name = p_proof_path) then
     raise exception 'Bukti pembayaran belum terupload';
   end if;
   update public.orders
      set payment_status = 'menunggu_verifikasi', paid_amount = p_amount, payment_proof = p_proof_path,
-         payment_note = null, paid_at = now()
+         payment_note = null, paid_at = now(),
+         proof_check = case when p_check = 'cocok' then 'cocok' else 'tidak_dicek' end,
+         proof_amounts = p_detected[1:20]
    where id = v.id
   returning * into v;
   return v;
 end;
 $$;
-revoke execute on function public.submit_payment(text, integer, text) from public, anon;
-grant execute on function public.submit_payment(text, integer, text) to authenticated;
+revoke execute on function public.submit_payment(text, integer, text, text, integer[]) from public, anon;
+grant execute on function public.submit_payment(text, integer, text, text, integer[]) to authenticated;
 
 
 -- ---------- 9. JADIKAN AKUN KAMU ADMIN ----------

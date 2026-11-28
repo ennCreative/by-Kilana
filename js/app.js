@@ -512,7 +512,9 @@
         <label>Nominal yang dibayar (Rp)<input name="amount" inputmode="numeric" autocomplete="off" placeholder="contoh: ${o.total.toLocaleString("id-ID")}" required/></label>
         <label>Foto / screenshot bukti bayar<input type="file" name="proof" id="proofInput" accept="image/jpeg,image/png,image/webp" required/></label>
         <img id="proofPreview" class="proof-thumb" alt="" hidden/>
+        <p class="ocr-status" id="ocrStatus" hidden></p>
         <p class="error" id="payError" hidden></p>
+        <p class="muted small">Bukti akan diperiksa otomatis: nominal <strong>${rupiah(o.total)}</strong> harus terlihat jelas di screenshot.</p>
         <button class="btn btn-primary full" type="submit" id="payBtn">Kirim Bukti Pembayaran</button>
       </form>
     </div>`;
@@ -778,6 +780,7 @@
       <div class="admin-pay-info">
         <span class="pay-chip p-${esc(st)}">${PAY_STATUS[st] || st}</span>
         ${o.paid_amount != null ? `<span class="small">Nominal dibayar: <strong class="${match ? "ok" : "warn"}">${rupiah(o.paid_amount)}</strong> ${match ? "✓ sesuai tagihan" : "✗ tidak sesuai"}</span>` : ""}
+        ${o.proof_check === "cocok" ? `<span class="small ok">🤖 Dicek otomatis: nominal ${rupiah(o.total)} terbaca di bukti</span>` : o.proof_check === "tidak_dicek" && o.payment_proof ? `<span class="small warn">⚠️ Bukti belum dicek otomatis, periksa manual</span>` : ""}
         ${o.payment_note && st === "ditolak" ? `<span class="small warn">Alasan: ${esc(o.payment_note)}</span>` : ""}
       </div>
       ${o.payment_proof ? `<a class="proof-link" data-proof-link="${esc(o.payment_proof)}" target="_blank" rel="noopener"><img class="proof-thumb sm" data-proof="${esc(o.payment_proof)}" alt="Bukti bayar ${esc(o.id)}"/><span class="small link">Buka bukti ↗</span></a>` : ""}
@@ -791,6 +794,60 @@
       if (url) { el.src = url; const a = el.closest("[data-proof-link]"); if (a) a.href = url; }
       else el.replaceWith(Object.assign(document.createElement("span"), { className: "small muted", textContent: "(bukti tidak dapat dimuat)" }));
     }
+  }
+
+  // ---------- Baca nominal dari bukti bayar (OCR, berjalan di browser) ----------
+  const OCR_LIB = "https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+  let ocrWorker = null, ocrProgress = null;
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      if (window.Tesseract) return res();
+      const sc = document.createElement("script");
+      sc.src = src; sc.onload = () => res(); sc.onerror = () => rej(new Error("Pembaca bukti gagal dimuat"));
+      document.head.appendChild(sc);
+    });
+  }
+  async function getOcrWorker() {
+    if (!ocrWorker) {
+      ocrWorker = (async () => {
+        await loadScript(OCR_LIB);
+        return Tesseract.createWorker("eng", 1, { logger: (m) => ocrProgress && ocrProgress(m) });
+      })().catch((e) => { ocrWorker = null; throw e; });
+    }
+    return ocrWorker;
+  }
+  // ambil semua angka berbentuk nominal: Rp144.000 / 144.000,00 / 144,000.00 / 144000
+  function extractAmounts(text) {
+    let t = String(text || ""), prev;
+    do { prev = t; t = t.replace(/(?<=\d)[Oo]|[Oo](?=\d)/g, "0").replace(/(?<=\d)[lI|](?=\d)/g, "1"); } while (t !== prev);
+    const out = new Set();
+    const re = /(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+|\d{4,9})(?:[.,](\d{2}))?(?![\d])/g;
+    let m;
+    while ((m = re.exec(t))) {
+      const n = parseInt(m[1].replace(/[.,]/g, ""), 10);
+      if (n >= 1000 && n <= 100000000) out.add(n);
+    }
+    return [...out];
+  }
+  // perjelas gambar: grayscale, perbesar bila kecil, balik warna bila tema gelap
+  async function prepareForOcr(blob) {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("Gambar tidak valid")); i.src = URL.createObjectURL(blob); });
+    const scale = img.naturalWidth < 1000 ? 1000 / img.naturalWidth : 1;
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+    const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(img.src);
+    const d = ctx.getImageData(0, 0, c.width, c.height), px = d.data;
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) { const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; px[i] = px[i + 1] = px[i + 2] = g; sum += g; }
+    if (sum / (px.length / 4) < 110) for (let i = 0; i < px.length; i += 4) px[i] = px[i + 1] = px[i + 2] = 255 - px[i];
+    ctx.putImageData(d, 0, 0);
+    return c;
+  }
+  async function readProofAmounts(blob, onProgress) {
+    ocrProgress = onProgress;
+    const worker = await getOcrWorker();
+    const { data } = await worker.recognize(await prepareForOcr(blob));
+    return { text: data.text || "", amounts: extractAmounts(data.text) };
   }
 
   async function resizeImage(file, max = 1000) {
@@ -1127,12 +1184,47 @@
       }
       if (!file) { err.textContent = "Upload foto / screenshot bukti pembayaran."; err.hidden = false; return; }
       if (file.size > 15 * 1024 * 1024) { err.textContent = "Ukuran file maksimal 15 MB."; err.hidden = false; return; }
+      const btn = $("#payBtn"), status = $("#ocrStatus");
+      btn.disabled = true;
+      const setStatus = (msg) => { status.hidden = false; status.innerHTML = msg; };
       try {
-        const updated = await busy($("#payBtn"), "Mengirim…", async () => API.submitPayment(o, amount, await resizeImage(file, 1600), me.id));
+        const blob = await resizeImage(file, 1600);
+        // 1) baca nominal di bukti
+        let check = "tidak_dicek", detected = [];
+        setStatus(`<span class="spinner"></span> Memeriksa bukti pembayaran… <span id="ocrPct"></span>`);
+        try {
+          const r = await readProofAmounts(blob, (m) => {
+            const el = $("#ocrPct"); if (!el) return;
+            if (m.status === "recognizing text") el.textContent = Math.round(m.progress * 100) + "%";
+            else if (/load|initializ/i.test(m.status)) el.textContent = "(menyiapkan pembaca, pertama kali agak lama)";
+          });
+          detected = r.amounts;
+          if (!detected.length) {
+            status.hidden = true;
+            err.innerHTML = `<strong>Pembayaran ditolak.</strong> Nominal tidak terbaca pada bukti. Upload screenshot yang jelas, tidak terpotong, dan menampilkan nominal <strong>${rupiah(o.total)}</strong>.`;
+            err.hidden = false; return;
+          }
+          if (!detected.includes(o.total)) {
+            const shown = detected.filter((n) => n !== 2025 && n !== 2026).slice(0, 3).map(rupiah).join(", ") || "-";
+            status.hidden = true;
+            err.innerHTML = `<strong>Pembayaran ditolak.</strong> Nominal pada bukti (${esc(shown)}) tidak sesuai tagihan <strong>${rupiah(o.total)}</strong>. Pastikan nominal yang di input sesuai dengan tagihan.`;
+            err.hidden = false; return;
+          }
+          check = "cocok";
+          setStatus(`✓ Nominal <strong>${rupiah(o.total)}</strong> terbaca di bukti. Mengirim…`);
+        } catch (ocrErr) {
+          // pembaca gagal dimuat (mis. koneksi) -> tetap kirim, admin cek manual
+          setStatus("Bukti tidak bisa diperiksa otomatis, akan dicek manual oleh admin. Mengirim…");
+        }
+        // 2) upload & simpan
+        const updated = await API.submitPayment(o, amount, blob, me.id, check, detected);
         lastOrder = updated;
         toast("Bukti pembayaran terkirim");
         render();
-      } catch (ex) { err.innerHTML = esc(ex.message).replace("PEMBAYARAN DITOLAK:", "<strong>Pembayaran ditolak:</strong>"); err.hidden = false; }
+      } catch (ex) {
+        status.hidden = true;
+        err.innerHTML = esc(ex.message).replace("PEMBAYARAN DITOLAK:", "<strong>Pembayaran ditolak:</strong>"); err.hidden = false;
+      } finally { if (btn.isConnected) btn.disabled = false; }
     }
     if (form.id === "productForm") {
       const err = $("#productError");

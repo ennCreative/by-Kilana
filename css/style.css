@@ -424,3 +424,5 @@ th { background: var(--paper-2); font-size: .85rem; }
 .danger-btn { border-color: var(--wine-700); color: var(--wine-700); }
 .danger-btn:hover { background: var(--wine-700); color: var(--paper); }
 @media (max-width: 960px) { .order-layout { grid-template-columns: 1fr; } }
+.ocr-status { background: var(--paper-2); border-radius: 10px; padding: 10px 12px; font-size: .9rem; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--wine-700); animation: spin .8s linear infinite; display: inline-block; flex: none; }
