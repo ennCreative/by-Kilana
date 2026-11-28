@@ -1,4 +1,5 @@
-/* e-Commerce by Kilana — single page app (hash router), tanpa dependency. */
+/* e-Commerce by Kilana — single page app (hash router).
+   Data & login lewat API (js/api.js): Supabase atau mode demo. */
 (() => {
   "use strict";
 
@@ -6,11 +7,16 @@
   const $ = (sel, el = document) => el.querySelector(sel);
   const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
   const app = $("#app");
-  const rupiah = (n) => "Rp " + Math.round(n).toLocaleString("id-ID");
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const findProduct = (id) => PRODUCTS.find((p) => p.id === id);
+  const rupiah = (n) => "Rp " + Math.round(Number(n) || 0).toLocaleString("id-ID");
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const typeLabel = (id) => (TYPES.find((t) => t.id === id) || {}).label || id;
   const catLabel = (id) => (CATEGORIES.find((c) => c.id === id) || {}).label || id;
+  const fmtDate = (d) => new Date(d).toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const slugify = (s) => String(s).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+  const waNumber = (phone) => { const d = String(phone || "").replace(/\D/g, ""); return d.startsWith("0") ? "62" + d.slice(1) : d; };
+  const ORDER_STATUS = {
+    menunggu_pembayaran: "Menunggu Pembayaran", diproses: "Diproses", dikirim: "Dikirim", selesai: "Selesai", dibatalkan: "Dibatalkan"
+  };
 
   const store = {
     get(key, fallback) {
@@ -20,31 +26,50 @@
     set(key, val) { try { localStorage.setItem("kilana_" + key, JSON.stringify(val)); } catch { /* abaikan */ } }
   };
 
-  let cart = store.get("cart", []);        // [{key, id, color, size, qty}]
-  let wishlist = store.get("wishlist", []); // [id]
-  let voucher = store.get("voucher", null);
+  // ---------- State ----------
+  let PRODUCTS = [];
+  let me = null;                              // profil user yang login
+  let cart = store.get("cart", []);           // [{key, id, color, size, qty}]
+  let wishlist = store.get("wishlist", []);   // [id]
+  let voucher = store.get("voucher_obj", null); // {code, type, value, label}
+  let lastOrder = null;
+  let pendingImage = undefined;               // Blob foto baru | null (hapus foto) | undefined (tidak berubah)
 
-  function saveCart() { store.set("cart", cart); updateBadges(); }
-  function saveWish() { store.set("wishlist", wishlist); updateBadges(); }
+  const findProduct = (id) => PRODUCTS.find((p) => p.id === id);
+  const isAdmin = () => !!me && me.role === "admin";
 
-  function updateBadges() {
+  function saveCart() { store.set("cart", cart); updateHeader(); }
+  function saveWish() { store.set("wishlist", wishlist); updateHeader(); }
+  async function reloadProducts() { PRODUCTS = await API.listProducts(); }
+
+  function updateHeader() {
     const count = cart.reduce((s, i) => s + i.qty, 0);
     const cb = $("#cartBadge"); cb.textContent = count; cb.hidden = count === 0;
     const wb = $("#wishBadge"); wb.textContent = wishlist.length; wb.hidden = wishlist.length === 0;
+    const acc = $("#accountLink");
+    acc.href = me ? "#/account" : "#/login";
+    acc.setAttribute("aria-label", me ? "Akun saya" : "Masuk");
+    acc.classList.toggle("on", !!me);
+    $("#adminLink").hidden = !isAdmin();
   }
 
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, type) {
     const t = $("#toast");
-    t.textContent = msg; t.classList.add("show");
+    t.textContent = msg; t.className = "toast show" + (type ? " " + type : "");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
+  }
+
+  async function busy(btn, label, fn) {
+    const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+    try { return await fn(); } finally { btn.disabled = false; btn.textContent = old; }
   }
 
   // ---------- Ilustrasi produk (SVG) ----------
   function shade(hex, pct) {
-    const n = parseInt(hex.slice(1), 16);
-    let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+    const n = parseInt(String(hex || "#cccccc").slice(1), 16) || 0;
+    const r = n >> 16, g = (n >> 8) & 255, b = n & 255;
     const f = (c) => Math.max(0, Math.min(255, Math.round(c + (pct < 0 ? c : 255 - c) * pct)));
     return "#" + [f(r), f(g), f(b)].map((c) => c.toString(16).padStart(2, "0")).join("");
   }
@@ -70,73 +95,79 @@
   };
   function productArt(p, colorHex) {
     if (p.image) return `<img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy" />`;
-    const c = colorHex || p.colors[0].hex;
-    const stroke = shade(c, -0.28);
+    const c = colorHex || (p.colors[0] || {}).hex || "#cccccc";
     return `<svg class="art" viewBox="0 0 200 210" role="img" aria-label="${esc(p.name)}">
       <ellipse cx="100" cy="202" rx="62" ry="5" fill="rgba(0,0,0,.08)"/>
-      <g fill="${c}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${SHAPES[p.type] || SHAPES.kaos}</g>
+      <g fill="${c}" stroke="${shade(c, -0.28)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${SHAPES[p.type] || SHAPES.kaos}</g>
     </svg>`;
   }
+  const bgOf = (p, hex) => (p.image ? "#ece6dc" : shade(hex || (p.colors[0] || {}).hex, 0.82));
 
   // ---------- Komponen ----------
-  function stars(r) { return `<span class="stars" aria-label="Rating ${r}">★ ${r.toFixed(1)}</span>`; }
+  const stars = (r) => (r ? `<span class="stars" aria-label="Rating ${r}">★ ${Number(r).toFixed(1)}</span>` : "");
 
   function productCard(p) {
     const wished = wishlist.includes(p.id);
-    const disc = p.compareAt ? Math.round((1 - p.price / p.compareAt) * 100) : 0;
+    const disc = p.compareAt && p.compareAt > p.price ? Math.round((1 - p.price / p.compareAt) * 100) : 0;
     return `<article class="card">
-      <a class="card-media" href="#/product/${p.id}" style="--bg:${shade(p.colors[0].hex, 0.82)}">
+      <a class="card-media" href="#/product/${p.id}" style="--bg:${bgOf(p)}">
         ${productArt(p)}
-        <div class="tags">${p.isNew ? '<span class="tag">Baru</span>' : ""}${disc ? `<span class="tag tag-sale">-${disc}%</span>` : ""}</div>
+        <div class="tags">${p.stock <= 0 ? '<span class="tag tag-out">Habis</span>' : ""}${p.isNew ? '<span class="tag">Baru</span>' : ""}${disc ? `<span class="tag tag-sale">-${disc}%</span>` : ""}</div>
       </a>
       <button class="wish ${wished ? "on" : ""}" data-wish="${p.id}" aria-label="Simpan ke wishlist" aria-pressed="${wished}">♥</button>
       <div class="card-body">
         <div class="card-meta">${catLabel(p.category)} · ${typeLabel(p.type)}</div>
         <a href="#/product/${p.id}" class="card-title">${esc(p.name)}</a>
-        <div class="price-row">
-          <span class="price">${rupiah(p.price)}</span>
-          ${p.compareAt ? `<s class="compare">${rupiah(p.compareAt)}</s>` : ""}
-        </div>
-        <div class="card-foot">${stars(p.rating)}<span class="muted">${p.sold.toLocaleString("id-ID")} terjual</span></div>
-        <div class="swatches">${p.colors.map((c) => `<span style="background:${c.hex}" title="${esc(c.name)}"></span>`).join("")}</div>
+        <div class="price-row"><span class="price">${rupiah(p.price)}</span>${disc ? `<s class="compare">${rupiah(p.compareAt)}</s>` : ""}</div>
+        <div class="card-foot">${stars(p.rating)}${p.sold ? `<span class="muted">${p.sold.toLocaleString("id-ID")} terjual</span>` : ""}</div>
+        <div class="swatches">${p.colors.map((c) => `<span style="background:${esc(c.hex)}" title="${esc(c.name)}"></span>`).join("")}</div>
       </div>
     </article>`;
   }
 
-  // ---------- Halaman ----------
+  const emptyBox = (title, text, cta) => `<section class="container section"><div class="empty">
+    <h1 class="page-title">${title}</h1>${text ? `<p class="muted">${text}</p>` : ""}${cta || ""}</div></section>`;
+
+  // ---------- Halaman toko ----------
   function pageHome() {
-    const featured = PRODUCTS.filter((p) => p.featured).slice(0, 4);
-    const newest = PRODUCTS.filter((p) => p.isNew).slice(0, 4);
-    const hero = findProduct("hoodie-fleece-everyday") || PRODUCTS[0];
-    const hero2 = findProduct("dress-midi-floral") || PRODUCTS[1];
+    if (!PRODUCTS.length) {
+      return emptyBox("Toko sedang disiapkan", "Belum ada produk yang dijual.",
+        isAdmin() ? `<a href="#/admin/product/new" class="btn btn-primary">Upload Produk Pertama</a>` : "");
+    }
+    const byPop = [...PRODUCTS].sort((a, b) => b.sold - a.sold);
+    const featured = (PRODUCTS.filter((p) => p.featured).length ? PRODUCTS.filter((p) => p.featured) : byPop).slice(0, 4);
+    const newest = (PRODUCTS.filter((p) => p.isNew).length ? PRODUCTS.filter((p) => p.isNew) : PRODUCTS).slice(0, 4);
+    const hero = featured[0];
+    const hero2 = featured[1] || newest[0];
+    const heroHex = (hero.colors[1] || hero.colors[0] || {}).hex;
     return `
     <section class="hero">
       <div class="container hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow">Koleksi Akhir Tahun 2026</p>
+          <p class="eyebrow">Koleksi Terbaru</p>
           <h1>Pakaian sederhana untuk hari-hari yang panjang.</h1>
           <p class="lead">Bahan adem, potongan rapi, warna yang mudah dipadukan. Dibuat untuk dipakai berulang kali.</p>
           <div class="hero-cta">
             <a href="#/shop" class="btn btn-primary">Belanja Sekarang</a>
-            <a href="#/shop?sort=new" class="btn btn-ghost">Lihat Produk Baru</a>
+            ${me ? `<a href="#/shop?sort=new" class="btn btn-ghost">Lihat Produk Baru</a>` : `<a href="#/register" class="btn btn-ghost">Daftar Akun</a>`}
           </div>
           <ul class="hero-points"><li>Gratis ongkir ≥ ${rupiah(STORE_CONFIG.freeShippingMin)}</li><li>Tukar ukuran 7 hari</li><li>Pesan via WhatsApp</li></ul>
         </div>
         <div class="hero-visual">
-          <div class="hero-tile t1" style="--bg:${shade(hero.colors[1].hex, 0.6)}">${productArt(hero, hero.colors[1].hex)}</div>
-          <div class="hero-tile t2" style="--bg:${shade(hero2.colors[0].hex, 0.78)}">${productArt(hero2)}</div>
+          <a href="#/product/${hero.id}" class="hero-tile t1" style="--bg:${hero.image ? "#ece6dc" : shade(heroHex, 0.6)}">${productArt(hero, heroHex)}</a>
+          ${hero2 && hero2 !== hero ? `<a href="#/product/${hero2.id}" class="hero-tile t2" style="--bg:${bgOf(hero2)}">${productArt(hero2)}</a>` : ""}
         </div>
       </div>
     </section>
 
     <section class="container section">
       <div class="cat-grid">
-        ${CATEGORIES.map((c, i) => {
-          const sample = PRODUCTS.find((p) => p.category === c.id);
-          const col = sample.colors[0].hex;
-          return `<a class="cat-tile" href="#/shop?cat=${c.id}" style="--bg:${shade(col, 0.75)}">
-            <div class="cat-art">${productArt(sample)}</div>
-            <div><h3>${c.label}</h3><span>${PRODUCTS.filter((p) => p.category === c.id).length} produk →</span></div>
+        ${CATEGORIES.map((c) => {
+          const items = PRODUCTS.filter((p) => p.category === c.id);
+          if (!items.length) return "";
+          return `<a class="cat-tile" href="#/shop?cat=${c.id}" style="--bg:${shade((items[0].colors[0] || {}).hex, 0.75)}">
+            <div class="cat-art">${productArt(items[0])}</div>
+            <div><h3>${c.label}</h3><span>${items.length} produk →</span></div>
           </a>`;
         }).join("")}
       </div>
@@ -149,11 +180,8 @@
 
     <section class="banner">
       <div class="container banner-inner">
-        <div>
-          <p class="eyebrow">Voucher Pelanggan Baru</p>
-          <h2>Diskon 10% dengan kode <code>KILANA10</code></h2>
-        </div>
-        <a href="#/shop" class="btn btn-light">Pakai Sekarang</a>
+        <div><p class="eyebrow">Voucher Pelanggan Baru</p><h2>Diskon 10% dengan kode <code>KILANA10</code></h2></div>
+        <a href="${me ? "#/shop" : "#/register"}" class="btn btn-light">${me ? "Pakai Sekarang" : "Daftar & Pakai"}</a>
       </div>
     </section>
 
@@ -165,26 +193,23 @@
     <section class="container section perks">
       <div><h4>Bahan Terpilih</h4><p class="muted">Cotton combed, linen, dan rayon yang nyaman di iklim tropis.</p></div>
       <div><h4>Tukar Ukuran</h4><p class="muted">Kurang pas? Tukar ukuran gratis dalam 7 hari.</p></div>
-      <div><h4>Pembayaran Mudah</h4><p class="muted">Transfer bank, e-wallet, atau COD di area tertentu.</p></div>
+      <div><h4>Pembayaran Mudah</h4><p class="muted">Transfer bank, e-wallet, QRIS, atau COD di area tertentu.</p></div>
     </section>`;
   }
 
-  function pageShop(q) {
+  function pageShop(parts, q) {
     const cat = q.get("cat") || "";
     const type = q.get("type") || "";
     const sort = q.get("sort") || "popular";
     const search = (q.get("q") || "").trim().toLowerCase();
     const maxPrice = Number(q.get("max")) || 0;
 
-    let list = PRODUCTS.filter((p) =>
-      (!cat || p.category === cat) &&
-      (!type || p.type === type) &&
-      (!maxPrice || p.price <= maxPrice) &&
-      (!search || (p.name + " " + p.description + " " + typeLabel(p.type) + " " + catLabel(p.category)).toLowerCase().includes(search))
-    );
+    const list = PRODUCTS.filter((p) =>
+      (!cat || p.category === cat) && (!type || p.type === type) && (!maxPrice || p.price <= maxPrice) &&
+      (!search || (p.name + " " + p.description + " " + typeLabel(p.type) + " " + catLabel(p.category)).toLowerCase().includes(search)));
     const sorters = {
       popular: (a, b) => b.sold - a.sold,
-      new: (a, b) => (b.isNew - a.isNew) || (b.sold - a.sold),
+      new: (a, b) => (b.isNew - a.isNew) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")),
       "price-asc": (a, b) => a.price - b.price,
       "price-desc": (a, b) => b.price - a.price,
       rating: (a, b) => b.rating - a.rating
@@ -194,6 +219,7 @@
     const title = search ? `Hasil untuk “${esc(search)}”` : cat ? catLabel(cat) : type ? typeLabel(type) : "Semua Produk";
     const chip = (key, val, label, current) =>
       `<button class="chip ${current === val ? "active" : ""}" data-filter="${key}" data-value="${val}">${label}</button>`;
+    const opt = (v, l) => `<option value="${v}" ${sort === v ? "selected" : ""}>${l}</option>`;
 
     return `
     <section class="container section">
@@ -201,13 +227,7 @@
       <div class="shop-head">
         <div><h1 class="page-title">${title}</h1><p class="muted">${list.length} produk</p></div>
         <label class="sort">Urutkan
-          <select id="sortSelect">
-            <option value="popular" ${sort === "popular" ? "selected" : ""}>Terlaris</option>
-            <option value="new" ${sort === "new" ? "selected" : ""}>Terbaru</option>
-            <option value="rating" ${sort === "rating" ? "selected" : ""}>Rating tertinggi</option>
-            <option value="price-asc" ${sort === "price-asc" ? "selected" : ""}>Harga terendah</option>
-            <option value="price-desc" ${sort === "price-desc" ? "selected" : ""}>Harga tertinggi</option>
-          </select>
+          <select id="sortSelect">${opt("popular", "Terlaris")}${opt("new", "Terbaru")}${opt("rating", "Rating tertinggi")}${opt("price-asc", "Harga terendah")}${opt("price-desc", "Harga tertinggi")}</select>
         </label>
       </div>
       <div class="filters">
@@ -215,44 +235,48 @@
         <div class="chip-row">${chip("type", "", "Semua jenis", type)}${TYPES.map((t) => chip("type", t.id, t.label, type)).join("")}</div>
         <div class="chip-row">${chip("max", "", "Semua harga", maxPrice ? String(maxPrice) : "")}${chip("max", "200000", "≤ Rp 200rb", String(maxPrice))}${chip("max", "300000", "≤ Rp 300rb", String(maxPrice))}</div>
       </div>
-      ${list.length
-        ? `<div class="grid">${list.map(productCard).join("")}</div>`
+      ${list.length ? `<div class="grid">${list.map(productCard).join("")}</div>`
         : `<div class="empty"><p>Produk tidak ditemukan.</p><a href="#/shop" class="btn btn-ghost">Reset filter</a></div>`}
     </section>`;
   }
 
-  function pageProduct(id) {
-    const p = findProduct(id);
+  function pageProduct(parts) {
+    const p = findProduct(parts[1]);
     if (!p) return pageNotFound();
     const related = PRODUCTS.filter((x) => x.id !== p.id && (x.type === p.type || x.category === p.category)).slice(0, 4);
     const wished = wishlist.includes(p.id);
+    const out = p.stock <= 0;
+    const disc = p.compareAt && p.compareAt > p.price;
     return `
     <section class="container section">
       <nav class="crumbs"><a href="#/">Beranda</a> / <a href="#/shop?cat=${p.category}">${catLabel(p.category)}</a> / <span>${esc(p.name)}</span></nav>
       <div class="pdp">
-        <div class="pdp-media" id="pdpMedia" style="--bg:${shade(p.colors[0].hex, 0.82)}">${productArt(p)}</div>
+        <div class="pdp-media" id="pdpMedia" style="--bg:${bgOf(p)}">${productArt(p)}</div>
         <div class="pdp-info">
           <div class="card-meta">${catLabel(p.category)} · ${typeLabel(p.type)}</div>
           <h1 class="pdp-title">${esc(p.name)}</h1>
-          <div class="card-foot">${stars(p.rating)}<span class="muted">${p.sold.toLocaleString("id-ID")} terjual</span></div>
-          <div class="price-row big"><span class="price">${rupiah(p.price)}</span>${p.compareAt ? `<s class="compare">${rupiah(p.compareAt)}</s>` : ""}</div>
-          <p>${esc(p.description)}</p>
+          <div class="card-foot">${stars(p.rating)}${p.sold ? `<span class="muted">${p.sold.toLocaleString("id-ID")} terjual</span>` : ""}</div>
+          <div class="price-row big"><span class="price">${rupiah(p.price)}</span>${disc ? `<s class="compare">${rupiah(p.compareAt)}</s>` : ""}</div>
+          <p class="stock ${out ? "out" : p.stock <= 10 ? "low" : ""}">${out ? "Stok habis" : p.stock <= 10 ? `Sisa ${p.stock} lagi!` : "Stok tersedia"}</p>
+          <p>${esc(p.description).replace(/\n/g, "<br>")}</p>
 
           <div class="opt">
-            <div class="opt-label">Warna: <strong id="colorName">${esc(p.colors[0].name)}</strong></div>
+            <div class="opt-label">Warna: <strong id="colorName">${esc((p.colors[0] || {}).name)}</strong></div>
             <div class="color-opts">${p.colors.map((c, i) =>
-              `<button class="color-opt ${i === 0 ? "active" : ""}" data-color="${i}" style="--c:${c.hex}" aria-label="${esc(c.name)}"></button>`).join("")}</div>
+              `<button class="color-opt ${i === 0 ? "active" : ""}" data-color="${i}" style="--c:${esc(c.hex)}" aria-label="${esc(c.name)}"></button>`).join("")}</div>
           </div>
           <div class="opt">
             <div class="opt-label">Ukuran <a href="#/about" class="link small">Panduan ukuran</a></div>
-            <div class="size-opts">${p.sizes.map((s) => `<button class="size-opt" data-size="${s}">${s}</button>`).join("")}</div>
+            <div class="size-opts">${p.sizes.map((s) => `<button class="size-opt" data-size="${esc(s)}">${esc(s)}</button>`).join("")}</div>
           </div>
           <div class="opt qty-row">
-            <div class="qty"><button data-qty="-1" aria-label="Kurangi">−</button><input id="qtyInput" type="number" min="1" max="99" value="1" aria-label="Jumlah"/><button data-qty="1" aria-label="Tambah">+</button></div>
-            <button class="btn btn-primary grow" id="addToCart">Tambah ke Keranjang</button>
+            <div class="qty"><button data-qty="-1" aria-label="Kurangi">−</button><input id="qtyInput" type="number" min="1" max="${Math.max(1, Math.min(99, p.stock))}" value="1" aria-label="Jumlah"/><button data-qty="1" aria-label="Tambah">+</button></div>
+            <button class="btn btn-primary grow" id="addToCart" ${out ? "disabled" : ""}>${out ? "Stok Habis" : "Tambah ke Keranjang"}</button>
             <button class="icon-btn wish-lg ${wished ? "on" : ""}" data-wish="${p.id}" aria-label="Wishlist">♥</button>
           </div>
-          <button class="btn btn-ghost full" id="buyNow">Beli Sekarang</button>
+          <button class="btn btn-ghost full" id="buyNow" ${out ? "disabled" : ""}>Beli Sekarang</button>
+          ${!me ? `<p class="muted small center">Kamu perlu <a class="link" href="#/login?next=${encodeURIComponent("/product/" + p.id)}">masuk</a> atau <a class="link" href="#/register">daftar</a> untuk berbelanja.</p>` : ""}
+          ${isAdmin() ? `<a class="link small" href="#/admin/product/${p.id}">✎ Edit produk ini</a>` : ""}
           <ul class="pdp-notes">
             <li>Gratis ongkir untuk belanja ≥ ${rupiah(STORE_CONFIG.freeShippingMin)}</li>
             <li>Tukar ukuran gratis dalam 7 hari</li>
@@ -264,58 +288,60 @@
     ${related.length ? `<section class="container section"><div class="section-head"><h2>Mungkin Kamu Suka</h2></div><div class="grid">${related.map(productCard).join("")}</div></section>` : ""}`;
   }
 
+  // ---------- Keranjang & checkout ----------
   function cartTotals() {
     const lines = cart.map((i) => ({ ...i, product: findProduct(i.id) })).filter((l) => l.product);
     const subtotal = lines.reduce((s, l) => s + l.product.price * l.qty, 0);
     let discount = 0;
-    const v = voucher && STORE_CONFIG.vouchers[voucher];
-    if (v) discount = v.type === "percent" ? subtotal * v.value / 100 : Math.min(v.value, subtotal);
-    return { lines, subtotal, discount: Math.round(discount), v };
+    if (voucher) discount = voucher.type === "percent" ? Math.round(subtotal * voucher.value / 100) : Math.min(voucher.value, subtotal);
+    return { lines, subtotal, discount };
   }
 
   function pageCart() {
-    const { lines, subtotal, discount, v } = cartTotals();
-    if (!lines.length) return `<section class="container section"><div class="empty">
-      <h1 class="page-title">Keranjang masih kosong</h1><p class="muted">Yuk, cari pakaian favoritmu.</p>
-      <a href="#/shop" class="btn btn-primary">Mulai Belanja</a></div></section>`;
-    const remaining = STORE_CONFIG.freeShippingMin - (subtotal - discount);
-    const pct = Math.min(100, ((subtotal - discount) / STORE_CONFIG.freeShippingMin) * 100);
+    const { lines, subtotal, discount } = cartTotals();
+    if (cart.length !== lines.length) { cart = lines.map(({ product, ...i }) => i); saveCart(); }
+    if (!lines.length) return emptyBox("Keranjang masih kosong", "Yuk, cari pakaian favoritmu.", `<a href="#/shop" class="btn btn-primary">Mulai Belanja</a>`);
+    const net = subtotal - discount;
+    const remaining = STORE_CONFIG.freeShippingMin - net;
+    const pct = Math.min(100, (net / STORE_CONFIG.freeShippingMin) * 100);
     return `
     <section class="container section">
       <h1 class="page-title">Keranjang</h1>
       <div class="cart-layout">
         <div class="cart-lines">
           ${lines.map((l) => {
-            const c = l.product.colors[l.color] || l.product.colors[0];
+            const c = l.product.colors[l.color] || l.product.colors[0] || {};
+            const over = l.qty > l.product.stock;
             return `<div class="line">
-              <a href="#/product/${l.id}" class="line-media" style="--bg:${shade(c.hex, 0.8)}">${productArt(l.product, c.hex)}</a>
+              <a href="#/product/${l.id}" class="line-media" style="--bg:${bgOf(l.product, c.hex)}">${productArt(l.product, c.hex)}</a>
               <div class="line-info">
                 <a href="#/product/${l.id}" class="card-title">${esc(l.product.name)}</a>
                 <div class="muted small">${esc(c.name)} · Ukuran ${esc(l.size)}</div>
-                <div class="qty sm"><button data-line-qty="-1" data-key="${l.key}">−</button><span>${l.qty}</span><button data-line-qty="1" data-key="${l.key}">+</button></div>
+                ${over ? `<div class="error small">Stok tersisa ${l.product.stock}</div>` : ""}
+                <div class="qty sm"><button data-line-qty="-1" data-key="${esc(l.key)}">−</button><span>${l.qty}</span><button data-line-qty="1" data-key="${esc(l.key)}">+</button></div>
               </div>
               <div class="line-end">
                 <strong>${rupiah(l.product.price * l.qty)}</strong>
-                <button class="link small" data-remove="${l.key}">Hapus</button>
+                <button class="link small" data-remove="${esc(l.key)}">Hapus</button>
               </div>
             </div>`;
           }).join("")}
         </div>
         <aside class="summary">
           <div class="ship-progress">
-            <p class="small">${remaining > 0 ? `Tambah <strong>${rupiah(remaining)}</strong> lagi untuk gratis ongkir` : "🎉 Kamu dapat gratis ongkir!"}</p>
+            <p class="small">${remaining > 0 ? `Tambah <strong>${rupiah(remaining)}</strong> lagi untuk gratis ongkir` : "🎉 Kamu dapat gratis ongkir reguler!"}</p>
             <div class="bar"><span style="width:${pct}%"></span></div>
           </div>
           <form class="voucher" id="voucherForm">
-            <input id="voucherInput" placeholder="Kode voucher" value="${voucher ? esc(voucher) : ""}" aria-label="Kode voucher"/>
+            <input id="voucherInput" placeholder="Kode voucher" value="${voucher ? esc(voucher.code) : ""}" aria-label="Kode voucher"/>
             <button class="btn btn-ghost" type="submit">${voucher ? "Ganti" : "Pakai"}</button>
           </form>
-          ${v ? `<p class="small ok">Voucher ${esc(voucher)} aktif — ${esc(v.label)} <button class="link small" id="removeVoucher">hapus</button></p>` : ""}
+          ${voucher ? `<p class="small ok">Voucher ${esc(voucher.code)} aktif — ${esc(voucher.label)} <button class="link small" id="removeVoucher">hapus</button></p>` : ""}
           <dl class="totals">
             <div><dt>Subtotal</dt><dd>${rupiah(subtotal)}</dd></div>
             ${discount ? `<div><dt>Diskon</dt><dd class="ok">− ${rupiah(discount)}</dd></div>` : ""}
             <div><dt>Ongkir</dt><dd class="muted">Dihitung saat checkout</dd></div>
-            <div class="grand"><dt>Total</dt><dd>${rupiah(subtotal - discount)}</dd></div>
+            <div class="grand"><dt>Total</dt><dd>${rupiah(net)}</dd></div>
           </dl>
           <a href="#/checkout" class="btn btn-primary full">Lanjut ke Checkout</a>
           <a href="#/shop" class="btn btn-ghost full">Lanjut Belanja</a>
@@ -325,10 +351,10 @@
   }
 
   function pageCheckout() {
-    const { lines, subtotal, discount } = cartTotals();
-    if (!lines.length) { location.hash = "#/cart"; return ""; }
-    const saved = store.get("customer", {});
-    const net = subtotal - discount;
+    if (requireLogin()) return null;
+    const { lines } = cartTotals();
+    if (!lines.length) { location.hash = "#/cart"; return null; }
+    const val = (k) => esc(me[k] || "");
     return `
     <section class="container section">
       <nav class="crumbs"><a href="#/cart">Keranjang</a> / <span>Checkout</span></nav>
@@ -337,26 +363,22 @@
         <form class="checkout-form" id="checkoutForm" novalidate>
           <fieldset>
             <legend>Data Penerima</legend>
-            <label>Nama lengkap<input name="name" required value="${esc(saved.name || "")}" autocomplete="name"/></label>
-            <label>No. WhatsApp<input name="phone" required inputmode="tel" pattern="[0-9+ ]{9,16}" value="${esc(saved.phone || "")}" autocomplete="tel" placeholder="08xxxxxxxxxx"/></label>
-            <label>Alamat lengkap<textarea name="address" required rows="3" autocomplete="street-address">${esc(saved.address || "")}</textarea></label>
+            <label>Nama lengkap<input name="name" required value="${val("full_name")}" autocomplete="name"/></label>
+            <label>No. WhatsApp<input name="phone" required inputmode="tel" value="${val("phone")}" autocomplete="tel" placeholder="08xxxxxxxxxx"/></label>
+            <label>Alamat lengkap<textarea name="address" required rows="3" autocomplete="street-address">${val("address")}</textarea></label>
             <div class="two">
-              <label>Kota / Kabupaten<input name="city" required value="${esc(saved.city || "")}" autocomplete="address-level2"/></label>
-              <label>Kode pos<input name="zip" inputmode="numeric" value="${esc(saved.zip || "")}" autocomplete="postal-code"/></label>
+              <label>Kota / Kabupaten<input name="city" required value="${val("city")}" autocomplete="address-level2"/></label>
+              <label>Kode pos<input name="zip" inputmode="numeric" value="${val("zip")}" autocomplete="postal-code"/></label>
             </div>
           </fieldset>
           <fieldset>
             <legend>Pengiriman</legend>
-            ${STORE_CONFIG.shippingOptions.map((s, i) => {
-              const free = s.cost > 0 && net >= STORE_CONFIG.freeShippingMin && s.id === "reguler";
-              return `<label class="radio"><input type="radio" name="shipping" value="${s.id}" ${i === 0 ? "checked" : ""}/>
-                <span>${esc(s.label)}</span><strong>${free ? "Gratis" : s.cost ? rupiah(s.cost) : "Rp 0"}</strong></label>`;
-            }).join("")}
+            ${STORE_CONFIG.shippingOptions.map((s, i) => `<label class="radio"><input type="radio" name="shipping" value="${s.id}" ${i === 0 ? "checked" : ""}/>
+              <span>${esc(s.label)}</span><strong data-ship-cost="${s.id}"></strong></label>`).join("")}
           </fieldset>
           <fieldset>
             <legend>Pembayaran</legend>
-            ${["Transfer Bank", "E-Wallet (OVO / DANA / GoPay)", "QRIS", "COD (bayar di tempat)"].map((m, i) =>
-              `<label class="radio"><input type="radio" name="payment" value="${m}" ${i === 0 ? "checked" : ""}/><span>${m}</span></label>`).join("")}
+            ${STORE_CONFIG.paymentMethods.map((m, i) => `<label class="radio"><input type="radio" name="payment" value="${esc(m)}" ${i === 0 ? "checked" : ""}/><span>${esc(m)}</span></label>`).join("")}
           </fieldset>
           <label>Catatan (opsional)<textarea name="note" rows="2" placeholder="Contoh: tolong bungkus kado"></textarea></label>
           <p class="error" id="formError" hidden></p>
@@ -364,12 +386,12 @@
         <aside class="summary">
           <h3>Ringkasan Pesanan</h3>
           <ul class="mini-lines">${lines.map((l) => {
-            const c = l.product.colors[l.color] || l.product.colors[0];
+            const c = l.product.colors[l.color] || l.product.colors[0] || {};
             return `<li><span>${esc(l.product.name)} <span class="muted small">(${esc(c.name)}, ${esc(l.size)}) ×${l.qty}</span></span><span>${rupiah(l.product.price * l.qty)}</span></li>`;
           }).join("")}</ul>
           <dl class="totals" id="checkoutTotals"></dl>
-          <button class="btn btn-primary full" id="placeOrder" type="button">Pesan via WhatsApp</button>
-          <p class="muted small center">Pesanan akan dikirim ke admin Kilana lewat WhatsApp untuk konfirmasi dan info pembayaran.</p>
+          <button class="btn btn-primary full" id="placeOrder" type="button">Buat Pesanan</button>
+          <p class="muted small center">Setelah pesanan dibuat, detailnya dikirim ke admin Kilana lewat WhatsApp untuk konfirmasi pembayaran.</p>
         </aside>
       </div>
     </section>`;
@@ -384,71 +406,79 @@
   function renderCheckoutTotals() {
     const box = $("#checkoutTotals"); if (!box) return;
     const { subtotal, discount } = cartTotals();
-    const shipId = ($('input[name="shipping"]:checked') || {}).value;
-    const ship = shippingCost(shipId, subtotal - discount);
+    const net = subtotal - discount;
+    $$("[data-ship-cost]").forEach((el) => { const s = shippingCost(el.dataset.shipCost, net); el.textContent = s.free ? "Gratis" : rupiah(s.cost); });
+    const ship = shippingCost(($('input[name="shipping"]:checked') || {}).value, net);
     box.innerHTML = `
       <div><dt>Subtotal</dt><dd>${rupiah(subtotal)}</dd></div>
-      ${discount ? `<div><dt>Diskon (${esc(voucher)})</dt><dd class="ok">− ${rupiah(discount)}</dd></div>` : ""}
+      ${discount ? `<div><dt>Diskon (${esc(voucher.code)})</dt><dd class="ok">− ${rupiah(discount)}</dd></div>` : ""}
       <div><dt>Ongkir</dt><dd>${ship.free ? "Gratis" : rupiah(ship.cost)}</dd></div>
-      <div class="grand"><dt>Total</dt><dd>${rupiah(subtotal - discount + ship.cost)}</dd></div>`;
+      <div class="grand"><dt>Total</dt><dd>${rupiah(net + ship.cost)}</dd></div>`;
   }
 
-  function placeOrder() {
+  function orderWhatsappText(o) {
+    const ship = STORE_CONFIG.shippingOptions.find((s) => s.id === o.shipping_method) || { label: o.shipping_method };
+    return [
+      `Halo ${STORE_CONFIG.brand}, saya sudah membuat pesanan 🙏`,
+      `No. Pesanan: *${o.id}*`, "",
+      ...o.items.map((it, i) => `${i + 1}. ${it.name} — ${it.color}, ${it.size} ×${it.qty} = ${rupiah(it.price * it.qty)}`), "",
+      `Subtotal: ${rupiah(o.subtotal)}`,
+      o.discount ? `Diskon (${o.voucher_code}): -${rupiah(o.discount)}` : null,
+      `Ongkir (${ship.label}): ${o.shipping_cost ? rupiah(o.shipping_cost) : "Gratis"}`,
+      `*Total: ${rupiah(o.total)}*`,
+      `Pembayaran: ${o.payment_method}`, "",
+      `Nama: ${o.recipient_name}`, `No. WA: ${o.phone}`,
+      `Alamat: ${o.address}, ${o.city}${o.zip ? " " + o.zip : ""}`,
+      o.note ? `Catatan: ${o.note}` : null
+    ].filter((x) => x !== null).join("\n");
+  }
+
+  async function placeOrder(btn) {
     const form = $("#checkoutForm");
     const err = $("#formError");
     const data = Object.fromEntries(new FormData(form).entries());
-    const missing = ["name", "phone", "address", "city"].filter((k) => !String(data[k] || "").trim());
-    if (missing.length || !/^[0-9+ ]{9,16}$/.test(data.phone.trim())) {
+    Object.keys(data).forEach((k) => (data[k] = String(data[k]).trim()));
+    const missing = ["name", "phone", "address", "city"].filter((k) => !data[k]);
+    const badPhone = data.phone && !/^\+?[0-9 -]{9,16}$/.test(data.phone);
+    if (missing.length || badPhone) {
       err.textContent = missing.length ? "Mohon lengkapi nama, no. WhatsApp, alamat, dan kota." : "No. WhatsApp tidak valid.";
       err.hidden = false;
-      (form.elements[missing[0] || "phone"]).focus();
+      form.elements[missing[0] || "phone"].focus();
       return;
     }
     err.hidden = true;
-    store.set("customer", { name: data.name, phone: data.phone, address: data.address, city: data.city, zip: data.zip });
-
-    const { lines, subtotal, discount } = cartTotals();
-    const ship = shippingCost(data.shipping, subtotal - discount);
-    const total = subtotal - discount + ship.cost;
-    const orderId = "KLN-" + Date.now().toString(36).toUpperCase().slice(-6);
-    const msg = [
-      `Halo ${STORE_CONFIG.brand}, saya mau pesan 🙏`,
-      `No. Pesanan: *${orderId}*`,
-      "",
-      ...lines.map((l, i) => {
-        const c = l.product.colors[l.color] || l.product.colors[0];
-        return `${i + 1}. ${l.product.name} — ${c.name}, ${l.size} ×${l.qty} = ${rupiah(l.product.price * l.qty)}`;
-      }),
-      "",
-      `Subtotal: ${rupiah(subtotal)}`,
-      discount ? `Diskon (${voucher}): -${rupiah(discount)}` : null,
-      `Ongkir (${ship.label}): ${ship.free ? "Gratis" : rupiah(ship.cost)}`,
-      `*Total: ${rupiah(total)}*`,
-      `Pembayaran: ${data.payment}`,
-      "",
-      `Nama: ${data.name}`,
-      `No. WA: ${data.phone}`,
-      `Alamat: ${data.address}, ${data.city}${data.zip ? " " + data.zip : ""}`,
-      data.note ? `Catatan: ${data.note}` : null
-    ].filter((x) => x !== null).join("\n");
-
-    const orders = store.get("orders", []);
-    orders.unshift({ id: orderId, date: new Date().toISOString(), total, items: lines.map((l) => ({ id: l.id, name: l.product.name, qty: l.qty, size: l.size, color: (l.product.colors[l.color] || {}).name })) });
-    store.set("orders", orders.slice(0, 20));
-
-    window.open(`https://wa.me/${STORE_CONFIG.whatsapp}?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
-    cart = []; voucher = null; store.set("voucher", null); saveCart();
-    location.hash = `#/success/${orderId}`;
+    // buka jendela lebih dulu supaya tidak diblokir popup blocker
+    const waWin = window.open("about:blank", "_blank");
+    try {
+      const order = await busy(btn, "Memproses…", () => API.placeOrder({
+        items: cart.map((i) => ({ id: i.id, color: i.color, size: i.size, qty: i.qty })),
+        shipping: data.shipping, payment: data.payment, voucher: voucher ? voucher.code : null,
+        name: data.name, phone: data.phone, address: data.address, city: data.city, zip: data.zip, note: data.note
+      }));
+      lastOrder = order;
+      API.updateProfile(me.id, { full_name: me.full_name || data.name, phone: data.phone, address: data.address, city: data.city, zip: data.zip })
+        .then((p) => { if (p) me = { ...me, ...p }; }).catch(() => {});
+      const url = `https://wa.me/${STORE_CONFIG.whatsapp}?text=${encodeURIComponent(orderWhatsappText(order))}`;
+      if (waWin) waWin.location.href = url;
+      cart = []; voucher = null; store.set("voucher_obj", null); saveCart();
+      await reloadProducts();
+      location.hash = `#/success/${order.id}`;
+    } catch (e) {
+      if (waWin) waWin.close();
+      err.textContent = e.message; err.hidden = false;
+      await reloadProducts().catch(() => {});
+    }
   }
 
-  function pageSuccess(id) {
-    const order = store.get("orders", []).find((o) => o.id === id);
+  function pageSuccess(parts) {
+    const id = parts[1] || "";
+    const o = lastOrder && lastOrder.id === id ? lastOrder : null;
     return `<section class="container section"><div class="empty success">
       <div class="check">✓</div>
-      <h1 class="page-title">Terima kasih!</h1>
-      <p>Pesanan <strong>${esc(id || "")}</strong> ${order ? `senilai <strong>${rupiah(order.total)}</strong> ` : ""}sudah kami teruskan ke WhatsApp admin.</p>
-      <p class="muted">Kalau WhatsApp tidak terbuka otomatis, hubungi kami di <a class="link" href="https://wa.me/${STORE_CONFIG.whatsapp}" target="_blank" rel="noopener">WhatsApp Kilana</a> dengan menyebut nomor pesanan.</p>
-      <a href="#/shop" class="btn btn-primary">Belanja Lagi</a>
+      <h1 class="page-title">Pesanan dibuat!</h1>
+      <p>Nomor pesanan <strong>${esc(id)}</strong>${o ? ` senilai <strong>${rupiah(o.total)}</strong>` : ""}.</p>
+      <p class="muted">Detail pesanan sudah dikirim ke WhatsApp admin. Kalau WhatsApp tidak terbuka, ${o ? `<a class="link" target="_blank" rel="noopener" href="https://wa.me/${STORE_CONFIG.whatsapp}?text=${encodeURIComponent(orderWhatsappText(o))}">klik di sini</a>` : `hubungi <a class="link" target="_blank" rel="noopener" href="https://wa.me/${STORE_CONFIG.whatsapp}">admin</a>`}.</p>
+      <div class="hero-cta"><a href="#/account" class="btn btn-ghost">Lihat Pesanan Saya</a><a href="#/shop" class="btn btn-primary">Belanja Lagi</a></div>
     </div></section>`;
   }
 
@@ -461,6 +491,250 @@
     </section>`;
   }
 
+  // ---------- Login, daftar, akun ----------
+  function requireLogin() {
+    if (me) return false;
+    const next = location.hash.replace(/^#/, "") || "/";
+    toast("Silakan masuk terlebih dahulu");
+    location.hash = "#/login?next=" + encodeURIComponent(next);
+    return true;
+  }
+  const nextFrom = (q) => { const n = q.get("next") || "/"; return n.startsWith("/") ? n : "/"; };
+
+  function authShell(inner) {
+    return `<section class="container section"><div class="auth">
+      <div class="auth-side"><div class="logo">Kilana<span>e-Commerce</span></div>
+        <p>Masuk untuk belanja, simpan alamat, dan lacak status pesananmu.</p>
+        <ul class="hero-points col"><li>Checkout lebih cepat</li><li>Riwayat pesanan tersimpan</li><li>Voucher khusus member</li></ul></div>
+      <div class="auth-card">${inner}</div></div></section>`;
+  }
+
+  function pageLogin(parts, q) {
+    if (me) { location.hash = "#" + nextFrom(q); return null; }
+    const demo = API.mode === "demo"
+      ? `<p class="hint">Mode demo — admin: <code>${esc(STORE_CONFIG.demoAdmin.email)}</code> / <code>${esc(STORE_CONFIG.demoAdmin.password)}</code></p>` : "";
+    return authShell(`
+      <h1 class="page-title">Masuk</h1>
+      <form id="loginForm" class="stack" data-next="${esc(nextFrom(q))}">
+        <label>Email<input type="email" name="email" required autocomplete="email"/></label>
+        <label>Password<input type="password" name="password" required autocomplete="current-password" minlength="6"/></label>
+        <p class="error" id="authError" hidden></p>
+        <button class="btn btn-primary full" type="submit">Masuk</button>
+      </form>
+      <p class="small center"><button class="link small" id="forgotBtn" type="button">Lupa password?</button></p>
+      <p class="center">Belum punya akun? <a class="link" href="#/register${q.get("next") ? "?next=" + encodeURIComponent(nextFrom(q)) : ""}">Daftar sekarang</a></p>
+      ${demo}`);
+  }
+
+  function pageRegister(parts, q) {
+    if (me) { location.hash = "#/account"; return null; }
+    return authShell(`
+      <h1 class="page-title">Buat Akun</h1>
+      <form id="registerForm" class="stack" data-next="${esc(nextFrom(q))}">
+        <label>Nama lengkap<input name="fullName" required autocomplete="name"/></label>
+        <label>No. WhatsApp<input name="phone" required inputmode="tel" autocomplete="tel" placeholder="08xxxxxxxxxx"/></label>
+        <label>Email<input type="email" name="email" required autocomplete="email"/></label>
+        <label>Password<input type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="Minimal 6 karakter"/></label>
+        <label>Ulangi password<input type="password" name="password2" required minlength="6" autocomplete="new-password"/></label>
+        <p class="error" id="authError" hidden></p>
+        <button class="btn btn-primary full" type="submit">Daftar</button>
+      </form>
+      <p class="center">Sudah punya akun? <a class="link" href="#/login">Masuk</a></p>`);
+  }
+
+  async function pageAccount() {
+    if (requireLogin()) return null;
+    const orders = await API.listMyOrders(me.id);
+    const val = (k) => esc(me[k] || "");
+    return `<section class="container section">
+      <div class="shop-head"><div><h1 class="page-title">Halo, ${esc(me.full_name || me.email)}</h1><p class="muted">${esc(me.email)}${isAdmin() ? ' · <span class="tag">Admin</span>' : ""}</p></div>
+        <div class="row-gap">${isAdmin() ? `<a href="#/admin" class="btn btn-primary">Dashboard Admin</a>` : ""}<button class="btn btn-ghost" id="logoutBtn">Keluar</button></div></div>
+      <div class="account-grid">
+        <div>
+          <h2 class="h-sm">Pesanan Saya</h2>
+          ${orders.length ? orders.map((o) => `<div class="order-card">
+            <div class="order-head"><strong>${esc(o.id)}</strong><span class="status s-${esc(o.status)}">${ORDER_STATUS[o.status] || esc(o.status)}</span></div>
+            <div class="muted small">${fmtDate(o.created_at)} · ${esc(o.payment_method)}</div>
+            <ul class="mini-lines">${o.items.map((it) => `<li><span>${esc(it.name)} <span class="muted small">(${esc(it.color)}, ${esc(it.size)}) ×${it.qty}</span></span><span>${rupiah(it.price * it.qty)}</span></li>`).join("")}</ul>
+            <div class="order-foot"><span>Total</span><strong>${rupiah(o.total)}</strong></div>
+          </div>`).join("") : `<div class="empty compact"><p class="muted">Belum ada pesanan.</p><a href="#/shop" class="btn btn-ghost">Mulai Belanja</a></div>`}
+        </div>
+        <form id="profileForm" class="checkout-form">
+          <fieldset><legend>Data Diri & Alamat</legend>
+            <label>Nama lengkap<input name="full_name" value="${val("full_name")}" required/></label>
+            <label>No. WhatsApp<input name="phone" value="${val("phone")}" inputmode="tel"/></label>
+            <label>Alamat<textarea name="address" rows="3">${val("address")}</textarea></label>
+            <div class="two"><label>Kota<input name="city" value="${val("city")}"/></label><label>Kode pos<input name="zip" value="${val("zip")}"/></label></div>
+            <button class="btn btn-primary" type="submit">Simpan</button>
+          </fieldset>
+        </form>
+      </div>
+    </section>`;
+  }
+
+  // ---------- Admin ----------
+  function adminGuard() {
+    if (requireLogin()) return null;
+    if (!isAdmin()) return emptyBox("Khusus Admin", "Halaman ini hanya bisa dibuka oleh akun admin.", `<a href="#/" class="btn btn-primary">Kembali</a>`);
+    return false;
+  }
+  const adminNav = (active) => `<div class="admin-nav">
+    <a href="#/admin" class="${active === "products" ? "active" : ""}">Produk</a>
+    <a href="#/admin/orders" class="${active === "orders" ? "active" : ""}">Pesanan</a>
+    <a href="#/admin/product/new" class="btn btn-primary btn-sm">+ Upload Produk</a></div>`;
+
+  async function pageAdmin(parts, q) {
+    const g = adminGuard(); if (g !== false) return g;
+    if (parts[1] === "product") return pageAdminProductForm(parts[2]);
+    if (parts[1] === "orders") return pageAdminOrders(q);
+    const all = await API.listProducts({ includeInactive: true });
+    const search = (q.get("q") || "").toLowerCase();
+    const list = all.filter((p) => !search || (p.name + p.id).toLowerCase().includes(search));
+    const outCount = all.filter((p) => p.stock <= 0).length;
+    return `<section class="container section">
+      <h1 class="page-title">Dashboard Admin</h1>
+      ${adminNav("products")}
+      <div class="stats">
+        <div><span>Total produk</span><strong>${all.length}</strong></div>
+        <div><span>Aktif dijual</span><strong>${all.filter((p) => p.active).length}</strong></div>
+        <div><span>Stok habis</span><strong class="${outCount ? "warn" : ""}">${outCount}</strong></div>
+      </div>
+      <form id="adminSearch" class="admin-search"><input name="q" placeholder="Cari nama / ID produk…" value="${esc(search)}"/></form>
+      ${list.length ? `<div class="table-wrap"><table class="admin-table">
+        <thead><tr><th></th><th>Produk</th><th>Kategori</th><th>Harga</th><th>Stok</th><th>Status</th><th></th></tr></thead>
+        <tbody>${list.map((p) => `<tr class="${p.active ? "" : "inactive"}">
+          <td><div class="thumb" style="--bg:${bgOf(p)}">${productArt(p)}</div></td>
+          <td><a href="#/admin/product/${p.id}" class="card-title">${esc(p.name)}</a><div class="muted small">${esc(p.id)}</div></td>
+          <td>${catLabel(p.category)}<div class="muted small">${typeLabel(p.type)}</div></td>
+          <td>${rupiah(p.price)}</td>
+          <td class="${p.stock <= 0 ? "warn" : ""}">${p.stock}</td>
+          <td><button class="toggle ${p.active ? "on" : ""}" data-toggle-active="${p.id}" data-active="${p.active}" aria-label="Aktif/nonaktif">${p.active ? "Aktif" : "Nonaktif"}</button></td>
+          <td class="actions"><a href="#/admin/product/${p.id}" class="link small">Edit</a><button class="link small danger" data-del-product="${p.id}" data-name="${esc(p.name)}">Hapus</button></td>
+        </tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty compact"><p class="muted">Belum ada produk.</p><a href="#/admin/product/new" class="btn btn-primary">Upload Produk</a></div>`}
+    </section>`;
+  }
+
+  const colorRow = (c = { name: "", hex: "#222222" }) => `<div class="color-row">
+    <input type="color" value="${esc(c.hex)}" aria-label="Warna"/><input class="cname" value="${esc(c.name)}" placeholder="Nama warna, mis. Hitam"/>
+    <button type="button" class="icon-btn" data-remove-color aria-label="Hapus warna">✕</button></div>`;
+
+  async function pageAdminProductForm(id) {
+    const isNew = !id || id === "new";
+    let p = { id: "", name: "", type: "kaos", category: "unisex", price: "", compareAt: "", stock: 10, sizes: ["S", "M", "L", "XL"],
+      colors: [{ name: "Hitam", hex: "#22211f" }], description: "", image: "", isNew: true, featured: false, active: true };
+    if (!isNew) {
+      const all = await API.listProducts({ includeInactive: true });
+      p = all.find((x) => x.id === id);
+      if (!p) return emptyBox("Produk tidak ditemukan", "", `<a href="#/admin" class="btn btn-primary">Kembali</a>`);
+    }
+    pendingImage = undefined;
+    const sel = (opts, v) => opts.map((o) => `<option value="${o.id}" ${o.id === v ? "selected" : ""}>${o.label}</option>`).join("");
+    return `<section class="container section">
+      <nav class="crumbs"><a href="#/admin">Admin</a> / <span>${isNew ? "Upload Produk" : "Edit Produk"}</span></nav>
+      <h1 class="page-title">${isNew ? "Upload Produk Baru" : "Edit: " + esc(p.name)}</h1>
+      <form id="productForm" class="product-form" data-new="${isNew}" data-image="${esc(p.image)}" novalidate>
+        <div class="pf-media">
+          <div class="pf-preview" id="imagePreview" style="--bg:${bgOf(p)}">${productArt(p)}</div>
+          <label class="btn btn-ghost full file-btn">Pilih Foto<input type="file" id="imageInput" accept="image/jpeg,image/png,image/webp" hidden/></label>
+          <button type="button" class="link small" id="clearImage">Hapus foto (pakai ilustrasi)</button>
+          <p class="muted small">JPG/PNG/WebP. Foto otomatis dikecilkan ke maks. 1000px. Rasio 4:5 terlihat paling bagus.</p>
+        </div>
+        <div class="checkout-form">
+          <fieldset><legend>Info Produk</legend>
+            <label>Nama produk<input name="name" required value="${esc(p.name)}" placeholder="Kaos Basic Oversize"/></label>
+            <label>ID / slug URL<input name="slug" value="${esc(p.id)}" ${isNew ? "" : "readonly"} placeholder="otomatis dari nama"/><span class="muted small">${isNew ? "Dipakai di alamat halaman produk. Tidak bisa diubah setelah disimpan." : "ID tidak bisa diubah."}</span></label>
+            <div class="two half"><label>Kategori<select name="category">${sel(CATEGORIES, p.category)}</select></label>
+              <label>Jenis<select name="type">${sel(TYPES, p.type)}</select></label></div>
+            <label>Deskripsi<textarea name="description" rows="4" placeholder="Bahan, potongan, cara perawatan…">${esc(p.description)}</textarea></label>
+          </fieldset>
+          <fieldset><legend>Harga & Stok</legend>
+            <div class="two half"><label>Harga jual (Rp)<input name="price" type="number" min="0" step="1000" required value="${esc(p.price)}"/></label>
+              <label>Harga coret (opsional)<input name="compareAt" type="number" min="0" step="1000" value="${esc(p.compareAt || "")}"/></label></div>
+            <label>Stok<input name="stock" type="number" min="0" step="1" required value="${esc(p.stock)}"/></label>
+          </fieldset>
+          <fieldset><legend>Varian</legend>
+            <label>Ukuran (pisahkan dengan koma)<input name="sizes" required value="${esc(p.sizes.join(", "))}"/></label>
+            <div class="chip-row"><button type="button" class="chip" data-size-preset="S, M, L, XL">S–XL</button><button type="button" class="chip" data-size-preset="S, M, L, XL, XXL">S–XXL</button><button type="button" class="chip" data-size-preset="28, 30, 32, 34, 36">28–36</button><button type="button" class="chip" data-size-preset="All Size">All Size</button></div>
+            <div><div class="opt-label">Warna</div><div id="colorRows" class="stack-sm">${p.colors.map(colorRow).join("")}</div>
+              <button type="button" class="link small" id="addColor">+ Tambah warna</button></div>
+          </fieldset>
+          <fieldset><legend>Tampilan</legend>
+            <label class="check-row"><input type="checkbox" name="active" ${p.active ? "checked" : ""}/> Aktif (tampil di toko)</label>
+            <label class="check-row"><input type="checkbox" name="isNew" ${p.isNew ? "checked" : ""}/> Tandai "Baru"</label>
+            <label class="check-row"><input type="checkbox" name="featured" ${p.featured ? "checked" : ""}/> Tampilkan di "Paling Dicari"</label>
+          </fieldset>
+          <p class="error" id="productError" hidden></p>
+          <div class="row-gap"><button class="btn btn-primary" type="submit" id="saveProduct">${isNew ? "Upload Produk" : "Simpan Perubahan"}</button><a href="#/admin" class="btn btn-ghost">Batal</a></div>
+        </div>
+      </form>
+    </section>`;
+  }
+
+  async function pageAdminOrders(q) {
+    const orders = await API.listAllOrders();
+    const filter = q.get("status") || "";
+    const list = orders.filter((o) => !filter || o.status === filter);
+    const revenue = orders.filter((o) => o.status !== "dibatalkan").reduce((s, o) => s + o.total, 0);
+    const chip = (v, l) => `<a class="chip ${filter === v ? "active" : ""}" href="#/admin/orders${v ? "?status=" + v : ""}">${l}${v ? ` (${orders.filter((o) => o.status === v).length})` : ""}</a>`;
+    return `<section class="container section">
+      <h1 class="page-title">Dashboard Admin</h1>
+      ${adminNav("orders")}
+      <div class="stats">
+        <div><span>Total pesanan</span><strong>${orders.length}</strong></div>
+        <div><span>Perlu diproses</span><strong class="warn">${orders.filter((o) => o.status === "menunggu_pembayaran" || o.status === "diproses").length}</strong></div>
+        <div><span>Omzet (tanpa batal)</span><strong>${rupiah(revenue)}</strong></div>
+      </div>
+      <div class="chip-row mb">${chip("", "Semua")}${Object.entries(ORDER_STATUS).map(([k, v]) => chip(k, v)).join("")}</div>
+      ${list.length ? list.map((o) => `<div class="order-card admin">
+        <div class="order-head"><div><strong>${esc(o.id)}</strong> <span class="muted small">· ${fmtDate(o.created_at)}</span></div>
+          <select data-order-status="${esc(o.id)}" class="status-select s-${esc(o.status)}">${Object.entries(ORDER_STATUS).map(([k, v]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
+        <div class="order-body">
+          <div><div class="opt-label">Pembeli</div><strong>${esc(o.recipient_name)}</strong><br/>
+            <a class="link small" target="_blank" rel="noopener" href="https://wa.me/${waNumber(o.phone)}?text=${encodeURIComponent(`Halo ${o.recipient_name}, terima kasih sudah berbelanja di ${STORE_CONFIG.brand}. Pesanan ${o.id}:`)}">${esc(o.phone)} ↗</a>
+            <p class="small muted">${esc(o.address)}, ${esc(o.city)} ${esc(o.zip || "")}</p>${o.note ? `<p class="small">📝 ${esc(o.note)}</p>` : ""}</div>
+          <div><ul class="mini-lines">${o.items.map((it) => `<li><span>${esc(it.name)} <span class="muted small">(${esc(it.color)}, ${esc(it.size)}) ×${it.qty}</span></span><span>${rupiah(it.price * it.qty)}</span></li>`).join("")}</ul>
+            <div class="muted small">${esc(o.payment_method)} · Ongkir ${o.shipping_cost ? rupiah(o.shipping_cost) : "gratis"}${o.discount ? ` · Diskon ${rupiah(o.discount)} (${esc(o.voucher_code)})` : ""}</div>
+            <div class="order-foot"><span>Total</span><strong>${rupiah(o.total)}</strong></div></div>
+        </div></div>`).join("") : `<div class="empty compact"><p class="muted">Belum ada pesanan${filter ? " dengan status ini" : ""}.</p></div>`}
+    </section>`;
+  }
+
+  async function resizeImage(file, max = 1000) {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("File bukan gambar yang valid")); i.src = URL.createObjectURL(file); });
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(img.src);
+    return new Promise((res) => c.toBlob(res, "image/jpeg", 0.85));
+  }
+
+  function readProductForm(form) {
+    const f = form.elements;
+    const colors = $$(".color-row", form).map((r) => ({ name: $(".cname", r).value.trim(), hex: $('input[type="color"]', r).value }))
+      .filter((c) => c.name);
+    const product = {
+      id: (form.dataset.new === "true" ? slugify(f.slug.value || f.name.value) : f.slug.value),
+      name: f.name.value.trim(), category: f.category.value, type: f.type.value, description: f.description.value.trim(),
+      price: Math.round(Number(f.price.value)), compareAt: Number(f.compareAt.value) ? Math.round(Number(f.compareAt.value)) : null,
+      stock: Math.max(0, Math.round(Number(f.stock.value) || 0)),
+      sizes: [...new Set(f.sizes.value.split(",").map((s) => s.trim()).filter(Boolean))], colors,
+      active: f.active.checked, isNew: f.isNew.checked, featured: f.featured.checked,
+      image: pendingImage === null ? "" : form.dataset.image
+    };
+    const errors = [];
+    if (!product.name) errors.push("Nama produk wajib diisi.");
+    if (!product.id) errors.push("ID produk tidak valid.");
+    if (!(product.price > 0)) errors.push("Harga harus lebih dari 0.");
+    if (product.compareAt && product.compareAt <= product.price) errors.push("Harga coret harus lebih besar dari harga jual.");
+    if (!product.sizes.length) errors.push("Isi minimal satu ukuran.");
+    if (!colors.length) errors.push("Isi minimal satu warna (beri nama warnanya).");
+    return { product, errors };
+  }
+
+  // ---------- Info ----------
   function pageAbout() {
     return `<section class="container section narrow">
       <h1 class="page-title">Tentang Kilana</h1>
@@ -473,25 +747,21 @@
       </table></div>
       <h2>Pengiriman &amp; Retur</h2>
       <ul class="bullets">
-        <li>Pesanan diproses 1×24 jam pada hari kerja.</li>
+        <li>Pesanan diproses 1×24 jam pada hari kerja setelah pembayaran dikonfirmasi.</li>
         <li>Gratis ongkir reguler untuk belanja ≥ ${rupiah(STORE_CONFIG.freeShippingMin)}.</li>
         <li>Tukar ukuran gratis dalam 7 hari selama label masih terpasang.</li>
       </ul>
     </section>`;
   }
-
-  function pageNotFound() {
-    return `<section class="container section"><div class="empty"><h1 class="page-title">Halaman tidak ditemukan</h1><a href="#/" class="btn btn-primary">Kembali ke Beranda</a></div></section>`;
-  }
+  const pageNotFound = () => emptyBox("Halaman tidak ditemukan", "", `<a href="#/" class="btn btn-primary">Kembali ke Beranda</a>`);
 
   // ---------- Router ----------
   function parseHash() {
     const raw = location.hash.replace(/^#\/?/, "");
     const [path, query = ""] = raw.split("?");
-    const parts = path.split("/").filter(Boolean);
-    return { route: parts[0] || "", param: decodeURIComponent(parts[1] || ""), query: new URLSearchParams(query) };
+    const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+    return { route: parts[0] || "", parts, query: new URLSearchParams(query) };
   }
-
   function setQuery(key, value) {
     const { query } = parseHash();
     if (value) query.set(key, value); else query.delete(key);
@@ -499,58 +769,67 @@
     location.hash = "#/shop" + (qs ? "?" + qs : "");
   }
 
-  let productState = { color: 0, size: null };
+  const PAGES = {
+    "": pageHome, shop: pageShop, product: pageProduct, cart: pageCart, checkout: pageCheckout,
+    success: pageSuccess, wishlist: pageWishlist, about: pageAbout,
+    login: pageLogin, register: pageRegister, account: pageAccount, admin: pageAdmin
+  };
 
-  function render() {
-    const { route, param, query } = parseHash();
-    const pages = {
-      "": () => pageHome(),
-      shop: () => pageShop(query),
-      product: () => pageProduct(param),
-      cart: () => pageCart(),
-      checkout: () => pageCheckout(),
-      success: () => pageSuccess(param),
-      wishlist: () => pageWishlist(),
-      about: () => pageAbout()
-    };
-    const html = (pages[route] || pageNotFound)();
-    if (route === "checkout" && !html) return;
+  let productState = { color: 0, size: null };
+  let renderSeq = 0;
+
+  async function render() {
+    const seq = ++renderSeq;
+    const { route, parts, query } = parseHash();
+    updateHeader();
+    let html;
+    try {
+      const out = (PAGES[route] || pageNotFound)(parts, query);
+      if (out && typeof out.then === "function") app.classList.add("loading");
+      html = await out;
+    } catch (e) {
+      html = emptyBox("Terjadi kesalahan", esc(e.message), `<a href="#/" class="btn btn-primary">Kembali</a>`);
+    }
+    if (seq !== renderSeq || html === null) return;
+    app.classList.remove("loading");
     app.innerHTML = html;
     productState = { color: 0, size: null };
 
-    // status nav aktif
     const cat = query.get("cat");
     $$(".nav a").forEach((a) => {
       const k = a.dataset.link;
       a.classList.toggle("active",
-        (k === "home" && route === "") || (k === "about" && route === "about") ||
+        (k === "home" && route === "") || (k === route && ["about", "admin"].includes(route)) ||
         (k === "shop" && route === "shop" && !cat) || (route === "shop" && k === cat));
     });
     $("#nav").classList.remove("open");
     if (route === "checkout") renderCheckoutTotals();
-    document.title = (route === "product" && findProduct(param) ? findProduct(param).name + " — " : "") + STORE_CONFIG.name;
+    const prod = route === "product" && findProduct(parts[1]);
+    document.title = (prod ? prod.name + " — " : "") + STORE_CONFIG.name;
     window.scrollTo({ top: 0 });
   }
 
   // ---------- Aksi ----------
   function addToCart(p, buyNow) {
+    if (!me) { requireLogin(); return; }
     if (!productState.size) {
       toast("Pilih ukuran dulu ya");
-      $(".size-opts").classList.add("shake");
-      setTimeout(() => $(".size-opts") && $(".size-opts").classList.remove("shake"), 500);
+      const so = $(".size-opts"); so.classList.add("shake"); setTimeout(() => so.classList.remove("shake"), 500);
       return;
     }
     const qty = Math.max(1, Math.min(99, parseInt($("#qtyInput").value, 10) || 1));
     const key = `${p.id}|${productState.color}|${productState.size}`;
+    const inCart = cart.filter((i) => i.id === p.id).reduce((s, i) => s + i.qty, 0);
+    if (inCart + qty > p.stock) { toast(`Stok tersisa ${p.stock}${inCart ? `, ${inCart} sudah di keranjang` : ""}`, "err"); return; }
     const existing = cart.find((i) => i.key === key);
-    if (existing) existing.qty = Math.min(99, existing.qty + qty);
+    if (existing) existing.qty += qty;
     else cart.push({ key, id: p.id, color: productState.color, size: productState.size, qty });
     saveCart();
     if (buyNow) location.hash = "#/checkout";
     else toast(`${p.name} ditambahkan ke keranjang`);
   }
 
-  document.addEventListener("click", (e) => {
+  document.addEventListener("click", async (e) => {
     const t = e.target.closest("button, a");
     if (!t) return;
 
@@ -566,72 +845,194 @@
       return;
     }
     if (t.dataset.filter !== undefined) return setQuery(t.dataset.filter, t.dataset.value);
+    if (t.id === "menuToggle") return $("#nav").classList.toggle("open");
 
-    // halaman produk
-    const { route, param } = parseHash();
+    const { route, parts } = parseHash();
     if (route === "product") {
-      const p = findProduct(param);
+      const p = findProduct(parts[1]);
       if (t.dataset.color !== undefined) {
         productState.color = Number(t.dataset.color);
         $$(".color-opt").forEach((b) => b.classList.toggle("active", b === t));
         const c = p.colors[productState.color];
         $("#colorName").textContent = c.name;
-        const media = $("#pdpMedia");
-        media.style.setProperty("--bg", shade(c.hex, 0.82));
-        media.innerHTML = productArt(p, c.hex);
+        if (!p.image) { const m = $("#pdpMedia"); m.style.setProperty("--bg", shade(c.hex, 0.82)); m.innerHTML = productArt(p, c.hex); }
       }
-      if (t.dataset.size) {
-        productState.size = t.dataset.size;
-        $$(".size-opt").forEach((b) => b.classList.toggle("active", b === t));
-      }
+      if (t.dataset.size) { productState.size = t.dataset.size; $$(".size-opt").forEach((b) => b.classList.toggle("active", b === t)); }
       if (t.dataset.qty) {
         const inp = $("#qtyInput");
-        inp.value = Math.max(1, Math.min(99, (parseInt(inp.value, 10) || 1) + Number(t.dataset.qty)));
+        inp.value = Math.max(1, Math.min(Number(inp.max) || 99, (parseInt(inp.value, 10) || 1) + Number(t.dataset.qty)));
       }
       if (t.id === "addToCart") addToCart(p, false);
       if (t.id === "buyNow") addToCart(p, true);
     }
 
-    // keranjang
     if (t.dataset.lineQty) {
       const item = cart.find((i) => i.key === t.dataset.key);
       if (item) {
-        item.qty += Number(t.dataset.lineQty);
-        if (item.qty < 1) cart = cart.filter((i) => i !== item);
+        const p = findProduct(item.id);
+        const next = item.qty + Number(t.dataset.lineQty);
+        if (p && Number(t.dataset.lineQty) > 0 && cart.filter((i) => i.id === item.id).reduce((s, i) => s + i.qty, 0) >= p.stock) {
+          toast(`Stok tersisa ${p.stock}`, "err"); return;
+        }
+        if (next < 1) cart = cart.filter((i) => i !== item); else item.qty = next;
         saveCart(); render();
       }
     }
     if (t.dataset.remove) { cart = cart.filter((i) => i.key !== t.dataset.remove); saveCart(); render(); toast("Produk dihapus"); }
-    if (t.id === "removeVoucher") { voucher = null; store.set("voucher", null); render(); }
-    if (t.id === "placeOrder") placeOrder();
-    if (t.id === "menuToggle") $("#nav").classList.toggle("open");
-  });
+    if (t.id === "removeVoucher") { voucher = null; store.set("voucher_obj", null); render(); }
+    if (t.id === "placeOrder") placeOrder(t);
 
-  document.addEventListener("change", (e) => {
-    if (e.target.id === "sortSelect") setQuery("sort", e.target.value === "popular" ? "" : e.target.value);
-    if (e.target.name === "shipping") renderCheckoutTotals();
-  });
-
-  document.addEventListener("submit", (e) => {
-    if (e.target.id === "voucherForm") {
-      e.preventDefault();
-      const code = $("#voucherInput").value.trim().toUpperCase();
-      if (STORE_CONFIG.vouchers[code]) { voucher = code; store.set("voucher", code); render(); toast("Voucher berhasil dipakai"); }
-      else toast("Kode voucher tidak valid");
+    if (t.id === "logoutBtn") {
+      await API.signOut(); me = null; cart = []; saveCart();
+      toast("Kamu sudah keluar"); location.hash = "#/";
     }
-    if (e.target.id === "searchForm") {
-      e.preventDefault();
+    if (t.id === "forgotBtn") {
+      const email = $("#loginForm").elements.email.value.trim();
+      const err = $("#authError");
+      if (!email) { err.textContent = "Isi email kamu dulu, lalu klik 'Lupa password?'."; err.hidden = false; return; }
+      try { await API.resetPassword(email); toast("Link reset password dikirim ke email kamu"); }
+      catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    }
+
+    // admin
+    if (t.dataset.toggleActive) {
+      const active = t.dataset.active !== "true";
+      try { await API.setProductActive(t.dataset.toggleActive, active); await reloadProducts(); render(); toast(active ? "Produk diaktifkan" : "Produk disembunyikan dari toko"); }
+      catch (ex) { toast(ex.message, "err"); }
+    }
+    if (t.dataset.delProduct) {
+      if (!confirm(`Hapus permanen produk "${t.dataset.name}"? Tindakan ini tidak bisa dibatalkan.\n\nTips: pilih "Nonaktif" jika hanya ingin menyembunyikan.`)) return;
+      try { await API.deleteProduct(t.dataset.delProduct); await reloadProducts(); render(); toast("Produk dihapus"); }
+      catch (ex) { toast(ex.message, "err"); }
+    }
+    if (t.id === "addColor") $("#colorRows").insertAdjacentHTML("beforeend", colorRow({ name: "", hex: "#888888" }));
+    if (t.dataset.removeColor !== undefined) t.closest(".color-row").remove();
+    if (t.dataset.sizePreset) $("#productForm").elements.sizes.value = t.dataset.sizePreset;
+    if (t.id === "clearImage") {
+      pendingImage = null;
+      const f = $("#productForm");
+      const p = { name: f.elements.name.value, type: f.elements.type.value, colors: [{ hex: ($('.color-row input[type="color"]') || {}).value || "#cccccc" }] };
+      const pv = $("#imagePreview"); pv.style.setProperty("--bg", shade(p.colors[0].hex, 0.82)); pv.innerHTML = productArt(p);
+      $("#imageInput").value = "";
+    }
+  });
+
+  document.addEventListener("change", async (e) => {
+    const el = e.target;
+    if (el.id === "sortSelect") setQuery("sort", el.value === "popular" ? "" : el.value);
+    if (el.name === "shipping") renderCheckoutTotals();
+    if (el.id === "imageInput" && el.files[0]) {
+      const file = el.files[0];
+      if (file.size > 15 * 1024 * 1024) { toast("Ukuran foto maksimal 15 MB", "err"); el.value = ""; return; }
+      try {
+        pendingImage = await resizeImage(file);
+        const pv = $("#imagePreview"); pv.style.setProperty("--bg", "#ece6dc");
+        pv.innerHTML = `<img src="${URL.createObjectURL(pendingImage)}" alt="Pratinjau foto"/>`;
+      } catch (ex) { toast(ex.message, "err"); el.value = ""; }
+    }
+    if (el.dataset.orderStatus) {
+      try {
+        await API.updateOrderStatus(el.dataset.orderStatus, el.value);
+        el.className = "status-select s-" + el.value;
+        toast("Status pesanan diperbarui");
+      } catch (ex) { toast(ex.message, "err"); render(); }
+    }
+  });
+
+  document.addEventListener("submit", async (e) => {
+    const form = e.target;
+    e.preventDefault();
+
+    if (form.id === "voucherForm") {
+      const code = $("#voucherInput").value.trim().toUpperCase();
+      if (!code) return;
+      try {
+        const v = await API.getVoucher(code);
+        if (v) { voucher = v; store.set("voucher_obj", v); render(); toast("Voucher berhasil dipakai"); }
+        else toast("Kode voucher tidak valid", "err");
+      } catch (ex) { toast(ex.message, "err"); }
+    }
+    if (form.id === "searchForm") {
       const q = $("#searchInput").value.trim();
       location.hash = "#/shop" + (q ? "?q=" + encodeURIComponent(q) : "");
     }
-    if (e.target.id === "checkoutForm") { e.preventDefault(); placeOrder(); }
+    if (form.id === "adminSearch") {
+      const q = form.elements.q.value.trim();
+      location.hash = "#/admin" + (q ? "?q=" + encodeURIComponent(q) : "");
+    }
+    if (form.id === "checkoutForm") placeOrder($("#placeOrder"));
+
+    if (form.id === "loginForm" || form.id === "registerForm") {
+      const err = $("#authError");
+      const d = Object.fromEntries(new FormData(form).entries());
+      err.hidden = true;
+      if (form.id === "registerForm") {
+        if (!d.fullName.trim() || !d.phone.trim() || !d.email.trim()) { err.textContent = "Lengkapi semua data."; err.hidden = false; return; }
+        if (d.password.length < 6) { err.textContent = "Password minimal 6 karakter."; err.hidden = false; return; }
+        if (d.password !== d.password2) { err.textContent = "Password tidak sama."; err.hidden = false; return; }
+      }
+      const btn = form.querySelector('button[type="submit"]');
+      try {
+        if (form.id === "loginForm") {
+          me = await busy(btn, "Memproses…", () => API.signIn({ email: d.email, password: d.password }));
+          toast(`Selamat datang, ${me.full_name || me.email}`);
+        } else {
+          const res = await busy(btn, "Memproses…", () => API.signUp({ email: d.email.trim(), password: d.password, fullName: d.fullName.trim(), phone: d.phone.trim() }));
+          if (res.needsConfirmation) {
+            app.innerHTML = emptyBox("Cek email kamu 📩", `Kami mengirim link verifikasi ke <strong>${esc(d.email)}</strong>. Klik link tersebut, lalu masuk ke akunmu.`, `<a href="#/login" class="btn btn-primary">Ke Halaman Masuk</a>`);
+            return;
+          }
+          me = res.profile;
+          toast("Akun berhasil dibuat 🎉");
+        }
+        location.hash = "#" + (form.dataset.next || "/");
+        if (location.hash === "#" + (form.dataset.next || "/")) render();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    }
+
+    if (form.id === "profileForm") {
+      const d = Object.fromEntries(new FormData(form).entries());
+      const btn = form.querySelector('button[type="submit"]');
+      try { const p = await busy(btn, "Menyimpan…", () => API.updateProfile(me.id, d)); me = { ...me, ...p }; toast("Profil disimpan"); render(); }
+      catch (ex) { toast(ex.message, "err"); }
+    }
+
+    if (form.id === "productForm") {
+      const err = $("#productError");
+      const { product, errors } = readProductForm(form);
+      if (errors.length) { err.innerHTML = errors.map(esc).join("<br>"); err.hidden = false; return; }
+      err.hidden = true;
+      const isNew = form.dataset.new === "true";
+      try {
+        await busy($("#saveProduct"), "Menyimpan…", () => API.saveProduct(product, pendingImage || null, isNew));
+        pendingImage = undefined;
+        await reloadProducts();
+        toast(isNew ? "Produk berhasil diupload" : "Perubahan disimpan");
+        location.hash = "#/admin";
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    }
   });
 
   // ---------- Init ----------
-  $("#year").textContent = new Date().getFullYear();
-  $("#footerWa").href = `https://wa.me/${STORE_CONFIG.whatsapp}`;
-  $("#footerIg").href = STORE_CONFIG.instagram;
-  window.addEventListener("hashchange", render);
-  updateBadges();
-  render();
+  async function boot() {
+    $("#year").textContent = new Date().getFullYear();
+    $("#footerWa").href = `https://wa.me/${STORE_CONFIG.whatsapp}`;
+    $("#footerIg").href = STORE_CONFIG.instagram;
+    if (API.mode === "demo") {
+      const bar = $("#demoBar");
+      bar.innerHTML = `Mode demo: data hanya tersimpan di browser ini. Hubungkan Supabase di <code>js/config.js</code> agar online.`;
+      bar.hidden = false;
+    }
+    app.innerHTML = `<div class="page-loader"><span></span></div>`;
+    try {
+      me = await API.init();
+      await reloadProducts();
+    } catch (e) {
+      app.innerHTML = emptyBox("Gagal memuat toko", esc(e.message), `<button class="btn btn-primary" onclick="location.reload()">Coba lagi</button>`);
+      return;
+    }
+    window.addEventListener("hashchange", render);
+    render();
+  }
+  boot();
 })();

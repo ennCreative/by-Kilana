@@ -1,7 +1,8 @@
 // ===== Data produk =====
-// Ganti / tambah produk di sini. Kolom `image` boleh diisi path foto, misal "assets/products/kaos-1.jpg".
+// Produk contoh. Dipakai sebagai data awal di mode demo dan untuk seed database (supabase/seed.sql).
+// Setelah Supabase terhubung, kelola produk lewat halaman Admin (#/admin).
 // Jika `image` kosong, gambar ilustrasi otomatis dibuat dari `type` + warna pertama.
-const PRODUCTS = [
+const SEED_PRODUCTS = [
   { id: "kaos-basic-oversize", name: "Kaos Basic Oversize", type: "kaos", category: "unisex", price: 129000, compareAt: 159000,
     colors: [{ name: "Hitam", hex: "#22211f" }, { name: "Putih Tulang", hex: "#efe9dd" }, { name: "Sage", hex: "#9aa98c" }],
     sizes: ["S", "M", "L", "XL", "XXL"], rating: 4.8, sold: 1240, isNew: false, featured: true,
