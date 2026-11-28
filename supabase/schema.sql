@@ -262,7 +262,19 @@ create policy "foto produk: admin hapus" on storage.objects
   for delete using (bucket_id = 'product-images' and public.is_admin());
 
 
--- ---------- 6. JADIKAN AKUN KAMU ADMIN ----------
+-- ---------- 6. HAK AKSES API ----------
+-- Project Supabase baru tidak otomatis memberi akses tabel ke role API.
+-- RLS di atas tetap membatasi baris mana yang boleh dibaca/diubah.
+grant usage on schema public to anon, authenticated;
+grant select on public.products, public.vouchers to anon, authenticated;
+grant insert, update, delete on public.products, public.vouchers to authenticated;
+grant select on public.profiles to authenticated;
+grant update (full_name, phone, address, city, zip) on public.profiles to authenticated;
+grant select, update on public.orders to authenticated;
+grant execute on function public.is_admin() to anon, authenticated;
+
+
+-- ---------- 7. JADIKAN AKUN KAMU ADMIN ----------
 -- Daftar dulu lewat halaman #/register di website, lalu jalankan baris ini
 -- (ganti emailnya) di SQL Editor:
 --
