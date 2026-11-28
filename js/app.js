@@ -101,7 +101,14 @@
       <g fill="${c}" stroke="${shade(c, -0.28)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">${SHAPES[p.type] || SHAPES.kaos}</g>
     </svg>`;
   }
-  const bgOf = (p, hex) => (p.image ? "#ece6dc" : shade(hex || (p.colors[0] || {}).hex, 0.82));
+  // campur warna produk dengan krem palet supaya latar tetap senada
+  function tint(hex, amount = 0.8, base = "#f3ead8") {
+    const toRgb = (h) => { const n = parseInt(String(h || "#cccccc").slice(1), 16) || 0; return [n >> 16, (n >> 8) & 255, n & 255]; };
+    const a = toRgb(hex), b = toRgb(base);
+    return "#" + a.map((c, i) => Math.round(c + (b[i] - c) * amount).toString(16).padStart(2, "0")).join("");
+  }
+  const bgOf = (p, hex) => (p.image ? "#eadfc6" : tint(hex || (p.colors[0] || {}).hex, 0.82));
+  const CAT_BG = { wanita: "#ecdde3", pria: "#dfe5eb", unisex: "#e7e8cf" };
 
   // ---------- Komponen ----------
   const stars = (r) => (r ? `<span class="stars" aria-label="Rating ${r}">★ ${Number(r).toFixed(1)}</span>` : "");
@@ -154,7 +161,7 @@
           <ul class="hero-points"><li>Gratis ongkir ≥ ${rupiah(STORE_CONFIG.freeShippingMin)}</li><li>Tukar ukuran 7 hari</li><li>Pesan via WhatsApp</li></ul>
         </div>
         <div class="hero-visual">
-          <a href="#/product/${hero.id}" class="hero-tile t1" style="--bg:${hero.image ? "#ece6dc" : shade(heroHex, 0.6)}">${productArt(hero, heroHex)}</a>
+          <a href="#/product/${hero.id}" class="hero-tile t1" style="--bg:${hero.image ? "#eadfc6" : tint(heroHex, 0.6)}">${productArt(hero, heroHex)}</a>
           ${hero2 && hero2 !== hero ? `<a href="#/product/${hero2.id}" class="hero-tile t2" style="--bg:${bgOf(hero2)}">${productArt(hero2)}</a>` : ""}
         </div>
       </div>
@@ -165,7 +172,7 @@
         ${CATEGORIES.map((c) => {
           const items = PRODUCTS.filter((p) => p.category === c.id);
           if (!items.length) return "";
-          return `<a class="cat-tile" href="#/shop?cat=${c.id}" style="--bg:${shade((items[0].colors[0] || {}).hex, 0.75)}">
+          return `<a class="cat-tile" href="#/shop?cat=${c.id}" style="--bg:${CAT_BG[c.id] || "#eadfc6"}">
             <div class="cat-art">${productArt(items[0])}</div>
             <div><h3>${c.label}</h3><span>${items.length} produk →</span></div>
           </a>`;
@@ -855,7 +862,7 @@
         $$(".color-opt").forEach((b) => b.classList.toggle("active", b === t));
         const c = p.colors[productState.color];
         $("#colorName").textContent = c.name;
-        if (!p.image) { const m = $("#pdpMedia"); m.style.setProperty("--bg", shade(c.hex, 0.82)); m.innerHTML = productArt(p, c.hex); }
+        if (!p.image) { const m = $("#pdpMedia"); m.style.setProperty("--bg", tint(c.hex, 0.82)); m.innerHTML = productArt(p, c.hex); }
       }
       if (t.dataset.size) { productState.size = t.dataset.size; $$(".size-opt").forEach((b) => b.classList.toggle("active", b === t)); }
       if (t.dataset.qty) {
@@ -912,7 +919,7 @@
       pendingImage = null;
       const f = $("#productForm");
       const p = { name: f.elements.name.value, type: f.elements.type.value, colors: [{ hex: ($('.color-row input[type="color"]') || {}).value || "#cccccc" }] };
-      const pv = $("#imagePreview"); pv.style.setProperty("--bg", shade(p.colors[0].hex, 0.82)); pv.innerHTML = productArt(p);
+      const pv = $("#imagePreview"); pv.style.setProperty("--bg", tint(p.colors[0].hex, 0.82)); pv.innerHTML = productArt(p);
       $("#imageInput").value = "";
     }
   });
@@ -926,7 +933,7 @@
       if (file.size > 15 * 1024 * 1024) { toast("Ukuran foto maksimal 15 MB", "err"); el.value = ""; return; }
       try {
         pendingImage = await resizeImage(file);
-        const pv = $("#imagePreview"); pv.style.setProperty("--bg", "#ece6dc");
+        const pv = $("#imagePreview"); pv.style.setProperty("--bg", "#eadfc6");
         pv.innerHTML = `<img src="${URL.createObjectURL(pendingImage)}" alt="Pratinjau foto"/>`;
       } catch (ex) { toast(ex.message, "err"); el.value = ""; }
     }
