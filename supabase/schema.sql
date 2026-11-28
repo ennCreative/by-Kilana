@@ -292,7 +292,81 @@ revoke execute on function public.ensure_profile() from public, anon;
 grant execute on function public.ensure_profile() to authenticated;
 
 
--- ---------- 8. JADIKAN AKUN KAMU ADMIN ----------
+-- ---------- 8. PEMBAYARAN (QRIS + BUKTI BAYAR) ----------
+alter table public.orders
+  add column if not exists payment_status text not null default 'belum_bayar',
+  add column if not exists paid_amount integer,
+  add column if not exists payment_proof text,
+  add column if not exists payment_note text,
+  add column if not exists paid_at timestamptz;
+alter table public.orders drop constraint if exists orders_payment_status_check;
+alter table public.orders add constraint orders_payment_status_check
+  check (payment_status in ('belum_bayar', 'menunggu_verifikasi', 'diterima', 'ditolak', 'cod'));
+
+create or replace function public.orders_set_payment_default()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.payment_method ilike 'COD%' then new.payment_status := 'cod'; end if;
+  return new;
+end;
+$$;
+drop trigger if exists orders_payment_default on public.orders;
+create trigger orders_payment_default before insert on public.orders
+  for each row execute function public.orders_set_payment_default();
+
+-- Bucket PRIVAT untuk bukti bayar (maks 5 MB, hanya gambar)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('payment-proofs', 'payment-proofs', false, 5242880, array['image/jpeg','image/png','image/webp'])
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists "bukti bayar: pembeli upload ke folder sendiri" on storage.objects;
+create policy "bukti bayar: pembeli upload ke folder sendiri" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'payment-proofs' and (storage.foldername(name))[1] = auth.uid()::text);
+drop policy if exists "bukti bayar: pemilik atau admin lihat" on storage.objects;
+create policy "bukti bayar: pemilik atau admin lihat" on storage.objects
+  for select to authenticated
+  using (bucket_id = 'payment-proofs' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
+drop policy if exists "bukti bayar: admin hapus" on storage.objects;
+create policy "bukti bayar: admin hapus" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'payment-proofs' and public.is_admin());
+
+create or replace function public.rupiah(n integer) returns text language sql immutable set search_path = public as $$
+  select 'Rp ' || replace(to_char(coalesce(n, 0), 'FM999,999,999,999'), ',', '.');
+$$;
+
+-- Pembeli kirim bukti bayar. Nominal harus PERSIS sama dengan tagihan, kalau tidak -> ditolak.
+create or replace function public.submit_payment(p_order_id text, p_amount integer, p_proof_path text)
+returns public.orders language plpgsql security definer set search_path = public as $$
+declare v public.orders%rowtype;
+begin
+  if auth.uid() is null then raise exception 'Silakan login terlebih dahulu'; end if;
+  select * into v from public.orders where id = p_order_id and user_id = auth.uid() for update;
+  if not found then raise exception 'Pesanan tidak ditemukan'; end if;
+  if v.status = 'dibatalkan' then raise exception 'Pesanan sudah dibatalkan'; end if;
+  if v.payment_status not in ('belum_bayar', 'ditolak') then
+    raise exception 'Pembayaran untuk pesanan ini sudah dikirim atau diterima';
+  end if;
+  if p_amount is null or p_amount <> v.total then
+    raise exception 'PEMBAYARAN DITOLAK: nominal % tidak sesuai tagihan %', public.rupiah(p_amount), public.rupiah(v.total);
+  end if;
+  if p_proof_path is null or split_part(p_proof_path, '/', 1) <> auth.uid()::text
+     or not exists (select 1 from storage.objects where bucket_id = 'payment-proofs' and name = p_proof_path) then
+    raise exception 'Bukti pembayaran belum terupload';
+  end if;
+  update public.orders
+     set payment_status = 'menunggu_verifikasi', paid_amount = p_amount, payment_proof = p_proof_path,
+         payment_note = null, paid_at = now()
+   where id = v.id
+  returning * into v;
+  return v;
+end;
+$$;
+revoke execute on function public.submit_payment(text, integer, text) from public, anon;
+grant execute on function public.submit_payment(text, integer, text) to authenticated;
+
+
+-- ---------- 9. JADIKAN AKUN KAMU ADMIN ----------
 -- Daftar dulu lewat halaman #/register di website, lalu jalankan baris ini
 -- (ganti emailnya) di SQL Editor:
 --

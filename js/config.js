@@ -13,14 +13,18 @@ const STORE_CONFIG = {
 
   // Nomor WhatsApp admin, format internasional tanpa "+" atau "0" di depan
   whatsapp: "6281339800335",
-  instagram: "https://instagram.com/kilana",
+  instagram: "https://www.instagram.com/bykilana",
+
+  // ---- Pembayaran ----
+  qrisImage: "assets/qris-bykilana.png",   // QRIS statis toko
+  qrisMerchant: "BY KILANA CO",
   freeShippingMin: 300000, // gratis ongkir reguler mulai nominal ini (samakan dengan schema.sql)
   shippingOptions: [       // biaya harus sama dengan fungsi place_order di schema.sql
     { id: "reguler", label: "Reguler (3–5 hari)", cost: 15000 },
     { id: "express", label: "Express (1–2 hari)", cost: 30000 },
     { id: "ambil", label: "Ambil di toko", cost: 0 }
   ],
-  paymentMethods: ["Transfer Bank", "E-Wallet (OVO / DANA / GoPay)", "QRIS", "COD (bayar di tempat)"],
+  paymentMethods: ["QRIS", "Transfer Bank", "E-Wallet (OVO / DANA / GoPay)", "COD (bayar di tempat)"],
 
   // Voucher untuk MODE DEMO saja. Di mode Supabase, voucher diatur di tabel `vouchers`.
   demoVouchers: {

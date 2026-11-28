@@ -386,3 +386,41 @@ th { background: var(--paper-2); font-size: .85rem; }
 .logo .logo-by { font-family: var(--serif); font-style: italic; font-weight: 400; font-size: .62em; letter-spacing: 0; text-transform: none; color: var(--wine-700); }
 .logo-footer .logo-by { color: var(--orange-300); }
 @media (max-width: 480px) { .logo .logo-by { display: inline; } }
+
+/* ---------- Pembayaran ---------- */
+.pill { display: inline-block; font-size: .68rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--orange-300); color: var(--olive-900); margin-left: 6px; vertical-align: middle; }
+.order-layout { grid-template-columns: 1fr 380px; }
+.pay-box { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; }
+.pay-box h3 { font-size: 1.35rem; }
+.pay-box h4 { margin: 0; font-family: var(--serif); font-size: 1.1rem; }
+.ok-box { border-color: #c9ca9a; background: #f5f5e6; }
+.pay-total { display: flex; justify-content: space-between; align-items: baseline; background: var(--paper-2); border-radius: 12px; padding: 14px 18px; margin: 10px 0 18px; }
+.pay-total strong { font-family: var(--serif); font-size: 1.8rem; color: var(--wine-700); }
+.qris-wrap { display: grid; justify-items: center; gap: 8px; margin-bottom: 14px; }
+.qris-img { width: 100%; max-width: 340px; border-radius: 12px; border: 1px solid var(--line); background: #fff; }
+.pay-steps { padding-left: 1.2em; margin: 0 0 14px; display: grid; gap: 6px; font-size: .92rem; }
+.note-box { background: #fee4c2; border: 1px solid #f7c48a; color: #6b3510; border-radius: 12px; padding: 12px 14px; font-size: .92rem; margin-bottom: 18px; }
+.reject-box { background: #f1d8de; border: 1px solid #dcaab6; color: var(--wine-700); border-radius: 12px; padding: 12px 14px; font-size: .92rem; margin-bottom: 16px; }
+.pay-form { border-top: 1px solid var(--line); padding-top: 18px; margin: 0; }
+.pay-form input[type=file] { padding: 10px; background: var(--paper); border: 1px dashed var(--olive-500); border-radius: 10px; }
+.pay-form .error { background: #f1d8de; border-radius: 10px; padding: 10px 12px; }
+.proof-thumb { display: block; max-width: 220px; max-height: 280px; border-radius: 10px; border: 1px solid var(--line); object-fit: cover; margin-top: 8px; }
+.proof-thumb.sm { max-width: 90px; max-height: 110px; margin: 0; }
+.fresh-banner { display: flex; gap: 18px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 22px; margin-bottom: 22px; }
+.fresh-banner .check { width: 52px; height: 52px; flex: none; border-radius: 50%; background: var(--olive-500); color: #fff; font-size: 1.6rem; display: grid; place-items: center; }
+.fresh-banner .page-title { margin: 0 0 4px; font-size: 1.6rem; }
+.fresh-banner p { margin: 0; }
+.pay-chip { display: inline-block; margin-top: 8px; font-size: .78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
+.p-belum_bayar { background: #fee4c2; color: #8a4512; }
+.p-menunggu_verifikasi { background: #dfe5eb; color: #3c4f61; }
+.p-diterima { background: #e7e8cf; color: #4a4823; }
+.p-ditolak { background: #f1d8de; color: var(--wine-700); }
+.p-cod { background: #eedfe6; color: #6c3c53; }
+.order-cta { margin-top: 12px; }
+.admin-pay { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center; border-top: 1px dashed var(--line); margin-top: 14px; padding-top: 14px; }
+.admin-pay-info { display: grid; gap: 6px; flex: 1; min-width: 220px; }
+.admin-pay-info .pay-chip { margin: 0; justify-self: start; }
+.proof-link { display: flex; align-items: center; gap: 10px; }
+.danger-btn { border-color: var(--wine-700); color: var(--wine-700); }
+.danger-btn:hover { background: var(--wine-700); color: var(--paper); }
+@media (max-width: 960px) { .order-layout { grid-template-columns: 1fr; } }

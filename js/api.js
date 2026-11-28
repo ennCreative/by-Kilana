@@ -36,6 +36,8 @@ const API = (() => {
     if (/Password should be/i.test(m)) return "Password minimal 6 karakter.";
     if (/duplicate key/i.test(m)) return "ID/slug produk sudah dipakai produk lain.";
     if (/row-level security|permission denied/i.test(m)) return "Akses ditolak. Pastikan akun kamu admin.";
+    if (/mime type|invalid_mime_type/i.test(m)) return "Format file harus JPG, PNG, atau WebP.";
+    if (/maximum allowed size|Payload too large|413/i.test(m)) return "Ukuran file bukti terlalu besar (maks 5 MB).";
     if (/Failed to fetch|NetworkError/i.test(m)) return "Tidak bisa terhubung ke server. Cek koneksi internet.";
     return m;
   };
@@ -148,6 +150,32 @@ const API = (() => {
           p_items: o.items, p_shipping: o.shipping, p_payment: o.payment, p_voucher: o.voucher || null,
           p_name: o.name, p_phone: o.phone, p_address: o.address, p_city: o.city, p_zip: o.zip || null, p_note: o.note || null
         });
+        if (error) fail(error);
+        return data;
+      },
+      async getOrder(id) {
+        const { data, error } = await sb.from("orders").select("*").eq("id", id).maybeSingle();
+        if (error) fail(error);
+        return data;
+      },
+      async submitPayment(order, amount, blob, userId) {
+        const path = `${userId}/${order.id}-${Date.now()}.jpg`;
+        const up = await sb.storage.from("payment-proofs").upload(path, blob, { contentType: "image/jpeg" });
+        if (up.error) fail(up.error);
+        const { data, error } = await sb.rpc("submit_payment", { p_order_id: order.id, p_amount: amount, p_proof_path: path });
+        if (error) fail(error);
+        return data;
+      },
+      async proofUrl(path) {
+        if (!path) return null;
+        const { data, error } = await sb.storage.from("payment-proofs").createSignedUrl(path, 3600);
+        return error ? null : data.signedUrl;
+      },
+      async reviewPayment(id, accept, note) {
+        const patch = accept
+          ? { payment_status: "diterima", payment_note: null, status: "diproses" }
+          : { payment_status: "ditolak", payment_note: note || "Bukti pembayaran tidak valid" };
+        const { data, error } = await sb.from("orders").update(patch).eq("id", id).select().single();
         if (error) fail(error);
         return data;
       },
@@ -288,13 +316,40 @@ const API = (() => {
           subtotal, discount, shipping_cost: ship, total: subtotal - discount + ship, voucher_code: v ? v.code : null,
           shipping_method: shipOpt.id, payment_method: o.payment, recipient_name: o.name, phone: o.phone,
           address: o.address, city: o.city, zip: o.zip || null, note: o.note || null,
-          status: "menunggu_pembayaran", created_at: new Date().toISOString()
+          status: "menunggu_pembayaran", created_at: new Date().toISOString(),
+          payment_status: /^COD/i.test(o.payment || "") ? "cod" : "belum_bayar"
         };
         write("products", rows);
         const orders = read("orders", []); orders.unshift(order); write("orders", orders);
         return order;
       },
       async listMyOrders(userId) { return read("orders", []).filter((o) => o.user_id === userId); },
+      async getOrder(id) {
+        const me = currentUser(); const o = read("orders", []).find((x) => x.id === id);
+        return o && me && (o.user_id === me.id || me.role === "admin") ? o : null;
+      },
+      async submitPayment(order, amount, blob) {
+        await wait();
+        const me = currentUser(); if (!me) fail("Silakan login terlebih dahulu");
+        const orders = read("orders", []); const o = orders.find((x) => x.id === order.id && x.user_id === me.id);
+        if (!o) fail("Pesanan tidak ditemukan");
+        if (!["belum_bayar", "ditolak"].includes(o.payment_status)) fail("Pembayaran untuk pesanan ini sudah dikirim atau diterima");
+        const rp = (n) => "Rp " + Math.round(n).toLocaleString("id-ID");
+        if (amount !== o.total) fail(`PEMBAYARAN DITOLAK: nominal ${rp(amount)} tidak sesuai tagihan ${rp(o.total)}`);
+        o.payment_proof = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
+        Object.assign(o, { payment_status: "menunggu_verifikasi", paid_amount: amount, payment_note: null, paid_at: new Date().toISOString() });
+        write("orders", orders);
+        return o;
+      },
+      async proofUrl(path) { return path || null; },
+      async reviewPayment(id, accept, note) {
+        const orders = read("orders", []); const o = orders.find((x) => x.id === id);
+        if (!o) fail("Pesanan tidak ditemukan");
+        Object.assign(o, accept ? { payment_status: "diterima", payment_note: null, status: "diproses" }
+                                : { payment_status: "ditolak", payment_note: note || "Bukti pembayaran tidak valid" });
+        write("orders", orders);
+        return o;
+      },
       async listAllOrders() {
         const me = currentUser(); if (!me || me.role !== "admin") fail("row-level security");
         return read("orders", []);

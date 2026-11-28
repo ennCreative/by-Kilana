@@ -14,6 +14,12 @@
   const fmtDate = (d) => new Date(d).toLocaleString("id-ID", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   const slugify = (s) => String(s).toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
   const waNumber = (phone) => { const d = String(phone || "").replace(/\D/g, ""); return d.startsWith("0") ? "62" + d.slice(1) : d; };
+  const PAY_STATUS = {
+    belum_bayar: "Belum Dibayar", menunggu_verifikasi: "Menunggu Verifikasi", diterima: "Pembayaran Diterima",
+    ditolak: "Pembayaran Ditolak", cod: "Bayar di Tempat (COD)"
+  };
+  const isQris = (m) => /qris/i.test(m || "");
+  const parseAmount = (v) => { const d = String(v || "").replace(/[^0-9]/g, ""); return d ? parseInt(d, 10) : NaN; };
   const ORDER_STATUS = {
     menunggu_pembayaran: "Menunggu Pembayaran", diproses: "Diproses", dikirim: "Dikirim", selesai: "Selesai", dibatalkan: "Dibatalkan"
   };
@@ -385,7 +391,8 @@
           </fieldset>
           <fieldset>
             <legend>Pembayaran</legend>
-            ${STORE_CONFIG.paymentMethods.map((m, i) => `<label class="radio"><input type="radio" name="payment" value="${esc(m)}" ${i === 0 ? "checked" : ""}/><span>${esc(m)}</span></label>`).join("")}
+            ${STORE_CONFIG.paymentMethods.map((m, i) => `<label class="radio"><input type="radio" name="payment" value="${esc(m)}" ${i === 0 ? "checked" : ""}/><span>${esc(m)}${isQris(m) ? ' <span class="pill">Disarankan</span>' : ""}</span></label>`).join("")}
+            <p class="muted small">Untuk QRIS, kode QR dan form upload bukti bayar muncul setelah pesanan dibuat.</p>
           </fieldset>
           <label>Catatan (opsional)<textarea name="note" rows="2" placeholder="Contoh: tolong bungkus kado"></textarea></label>
           <p class="error" id="formError" hidden></p>
@@ -398,7 +405,7 @@
           }).join("")}</ul>
           <dl class="totals" id="checkoutTotals"></dl>
           <button class="btn btn-primary full" id="placeOrder" type="button">Buat Pesanan</button>
-          <p class="muted small center">Setelah pesanan dibuat, detailnya dikirim ke admin Kilana lewat WhatsApp untuk konfirmasi pembayaran.</p>
+          <p class="muted small center">Setelah pesanan dibuat, kamu bisa langsung membayar dan mengupload bukti pembayaran. Detail pesanan juga dikirim ke WhatsApp admin.</p>
         </aside>
       </div>
     </section>`;
@@ -433,7 +440,8 @@
       o.discount ? `Diskon (${o.voucher_code}): -${rupiah(o.discount)}` : null,
       `Ongkir (${ship.label}): ${o.shipping_cost ? rupiah(o.shipping_cost) : "Gratis"}`,
       `*Total: ${rupiah(o.total)}*`,
-      `Pembayaran: ${o.payment_method}`, "",
+      `Pembayaran: ${o.payment_method}`,
+      o.payment_status !== "cod" ? `Bukti bayar saya upload di website (Akun → Pesanan ${o.id}).` : null, "",
       `Nama: ${o.recipient_name}`, `No. WA: ${o.phone}`,
       `Alamat: ${o.address}, ${o.city}${o.zip ? " " + o.zip : ""}`,
       o.note ? `Catatan: ${o.note}` : null
@@ -469,7 +477,7 @@
       if (waWin) waWin.location.href = url;
       cart = []; voucher = null; store.set("voucher_obj", null); saveCart();
       await reloadProducts();
-      location.hash = `#/success/${order.id}`;
+      location.hash = `#/order/${order.id}?baru=1`;
     } catch (e) {
       if (waWin) waWin.close();
       err.textContent = e.message; err.hidden = false;
@@ -477,16 +485,68 @@
     }
   }
 
-  function pageSuccess(parts) {
-    const id = parts[1] || "";
-    const o = lastOrder && lastOrder.id === id ? lastOrder : null;
-    return `<section class="container section"><div class="empty success">
-      <div class="check">✓</div>
-      <h1 class="page-title">Pesanan dibuat!</h1>
-      <p>Nomor pesanan <strong>${esc(id)}</strong>${o ? ` senilai <strong>${rupiah(o.total)}</strong>` : ""}.</p>
-      <p class="muted">Detail pesanan sudah dikirim ke WhatsApp admin. Kalau WhatsApp tidak terbuka, ${o ? `<a class="link" target="_blank" rel="noopener" href="https://wa.me/${STORE_CONFIG.whatsapp}?text=${encodeURIComponent(orderWhatsappText(o))}">klik di sini</a>` : `hubungi <a class="link" target="_blank" rel="noopener" href="https://wa.me/${STORE_CONFIG.whatsapp}">admin</a>`}.</p>
-      <div class="hero-cta"><a href="#/account" class="btn btn-ghost">Lihat Pesanan Saya</a><a href="#/shop" class="btn btn-primary">Belanja Lagi</a></div>
-    </div></section>`;
+  function pageSuccess(parts) { location.hash = `#/order/${parts[1] || ""}?baru=1`; return null; }
+
+  function paymentPanel(o) {
+    const st = o.payment_status || "belum_bayar";
+    if (o.status === "dibatalkan") return `<div class="pay-box"><p class="muted">Pesanan ini dibatalkan.</p></div>`;
+    if (st === "cod") return `<div class="pay-box"><h3>Bayar di Tempat (COD)</h3><p>Siapkan uang pas <strong>${rupiah(o.total)}</strong> saat paket diterima.</p></div>`;
+    if (st === "diterima") return `<div class="pay-box ok-box"><h3>✓ Pembayaran diterima</h3><p>Terima kasih! Pesananmu sedang kami proses.</p>${o.payment_proof ? `<img class="proof-thumb" data-proof="${esc(o.payment_proof)}" alt="Bukti bayar"/>` : ""}</div>`;
+    if (st === "menunggu_verifikasi") return `<div class="pay-box"><h3>Bukti bayar terkirim</h3>
+      <p>Nominal <strong>${rupiah(o.paid_amount)}</strong> sesuai tagihan. Admin akan memverifikasi bukti pembayaranmu secepatnya.</p>
+      ${o.payment_proof ? `<img class="proof-thumb" data-proof="${esc(o.payment_proof)}" alt="Bukti bayar"/>` : ""}</div>`;
+    const qris = isQris(o.payment_method);
+    return `<div class="pay-box">
+      ${st === "ditolak" ? `<div class="reject-box"><strong>Pembayaran ditolak.</strong> ${esc(o.payment_note || "Silakan upload ulang bukti pembayaran yang benar.")}</div>` : ""}
+      <h3>${qris ? "Bayar dengan QRIS" : "Pembayaran"}</h3>
+      <div class="pay-total"><span>Total tagihan</span><strong>${rupiah(o.total)}</strong></div>
+      ${qris ? `<div class="qris-wrap"><img src="${esc(STORE_CONFIG.qrisImage)}" alt="QRIS ${esc(STORE_CONFIG.qrisMerchant)}" class="qris-img"/>
+        <a class="link small" href="${esc(STORE_CONFIG.qrisImage)}" download="QRIS-byKilana.png">⬇ Unduh gambar QRIS</a></div>
+        <ol class="pay-steps"><li>Buka aplikasi m-banking / e-wallet (GoPay, OVO, DANA, ShopeePay, dll), pilih <strong>Scan QRIS</strong>.</li>
+        <li>Scan kode di atas (atau unggah gambar QRIS dari galeri), pastikan nama merchant <strong>${esc(STORE_CONFIG.qrisMerchant)}</strong>.</li>
+        <li>Masukkan nominal <strong>${rupiah(o.total)}</strong>, lalu bayar dan simpan screenshot buktinya.</li></ol>`
+      : `<p>Detail rekening / akun ${esc(o.payment_method)} akan dikirim admin lewat WhatsApp. Setelah membayar, upload buktinya di bawah ini.</p>`}
+      <div class="note-box">⚠️ <strong>Note:</strong> Pastikan nominal yang di input sesuai dengan tagihan (<strong>${rupiah(o.total)}</strong>). Pembayaran dengan nominal yang tidak sesuai akan <strong>ditolak</strong>.</div>
+      <form id="paymentForm" class="stack pay-form" data-order="${esc(o.id)}" novalidate>
+        <h4>Upload bukti pembayaran</h4>
+        <label>Nominal yang dibayar (Rp)<input name="amount" inputmode="numeric" autocomplete="off" placeholder="contoh: ${o.total.toLocaleString("id-ID")}" required/></label>
+        <label>Foto / screenshot bukti bayar<input type="file" name="proof" id="proofInput" accept="image/jpeg,image/png,image/webp" required/></label>
+        <img id="proofPreview" class="proof-thumb" alt="" hidden/>
+        <p class="error" id="payError" hidden></p>
+        <button class="btn btn-primary full" type="submit" id="payBtn">Kirim Bukti Pembayaran</button>
+      </form>
+    </div>`;
+  }
+
+  async function pageOrder(parts, q) {
+    if (requireLogin()) return null;
+    const o = (lastOrder && lastOrder.id === parts[1]) ? lastOrder : await API.getOrder(parts[1]);
+    if (!o) return emptyBox("Pesanan tidak ditemukan", "", `<a href="#/account" class="btn btn-primary">Pesanan Saya</a>`);
+    lastOrder = o;
+    const fresh = q.get("baru") === "1";
+    return `<section class="container section">
+      <nav class="crumbs"><a href="#/account">Akun</a> / <span>Pesanan ${esc(o.id)}</span></nav>
+      ${fresh ? `<div class="fresh-banner"><div class="check">✓</div><div><h1 class="page-title">Pesanan dibuat!</h1>
+        <p class="muted">Detail pesanan sudah dikirim ke WhatsApp admin. Kalau WhatsApp tidak terbuka, <a class="link" target="_blank" rel="noopener" href="https://wa.me/${STORE_CONFIG.whatsapp}?text=${encodeURIComponent(orderWhatsappText(o))}">klik di sini</a>.</p></div></div>`
+        : `<h1 class="page-title">Pesanan ${esc(o.id)}</h1>`}
+      <div class="cart-layout order-layout">
+        ${paymentPanel(o)}
+        <aside class="summary">
+          <div class="order-head"><strong>${esc(o.id)}</strong><span class="status s-${esc(o.status)}">${ORDER_STATUS[o.status] || esc(o.status)}</span></div>
+          <div class="muted small">${fmtDate(o.created_at)} · ${esc(o.payment_method)}</div>
+          <div class="pay-chip p-${esc(o.payment_status || "belum_bayar")}">${PAY_STATUS[o.payment_status] || "Belum Dibayar"}</div>
+          <ul class="mini-lines">${o.items.map((it) => `<li><span>${esc(it.name)} <span class="muted small">(${esc(it.color)}, ${esc(it.size)}) ×${it.qty}</span></span><span>${rupiah(it.price * it.qty)}</span></li>`).join("")}</ul>
+          <dl class="totals">
+            <div><dt>Subtotal</dt><dd>${rupiah(o.subtotal)}</dd></div>
+            ${o.discount ? `<div><dt>Diskon (${esc(o.voucher_code)})</dt><dd class="ok">− ${rupiah(o.discount)}</dd></div>` : ""}
+            <div><dt>Ongkir</dt><dd>${o.shipping_cost ? rupiah(o.shipping_cost) : "Gratis"}</dd></div>
+            <div class="grand"><dt>Total</dt><dd>${rupiah(o.total)}</dd></div>
+          </dl>
+          <p class="small muted">Dikirim ke: ${esc(o.recipient_name)} · ${esc(o.phone)}<br/>${esc(o.address)}, ${esc(o.city)} ${esc(o.zip || "")}</p>
+          <a href="#/shop" class="btn btn-ghost full">Belanja Lagi</a>
+        </aside>
+      </div>
+    </section>`;
   }
 
   function pageWishlist() {
@@ -562,8 +622,10 @@
           ${orders.length ? orders.map((o) => `<div class="order-card">
             <div class="order-head"><strong>${esc(o.id)}</strong><span class="status s-${esc(o.status)}">${ORDER_STATUS[o.status] || esc(o.status)}</span></div>
             <div class="muted small">${fmtDate(o.created_at)} · ${esc(o.payment_method)}</div>
+            <div class="pay-chip p-${esc(o.payment_status || "belum_bayar")}">${PAY_STATUS[o.payment_status] || "Belum Dibayar"}</div>
             <ul class="mini-lines">${o.items.map((it) => `<li><span>${esc(it.name)} <span class="muted small">(${esc(it.color)}, ${esc(it.size)}) ×${it.qty}</span></span><span>${rupiah(it.price * it.qty)}</span></li>`).join("")}</ul>
             <div class="order-foot"><span>Total</span><strong>${rupiah(o.total)}</strong></div>
+            <a href="#/order/${esc(o.id)}" class="btn ${["belum_bayar", "ditolak"].includes(o.payment_status) && o.status !== "dibatalkan" ? "btn-primary" : "btn-ghost"} btn-sm order-cta">${["belum_bayar", "ditolak"].includes(o.payment_status) && o.status !== "dibatalkan" ? "Bayar & Upload Bukti" : "Lihat Detail"}</a>
           </div>`).join("") : `<div class="empty compact"><p class="muted">Belum ada pesanan.</p><a href="#/shop" class="btn btn-ghost">Mulai Belanja</a></div>`}
         </div>
         <form id="profileForm" class="checkout-form">
@@ -681,7 +743,8 @@
   async function pageAdminOrders(q) {
     const orders = await API.listAllOrders();
     const filter = q.get("status") || "";
-    const list = orders.filter((o) => !filter || o.status === filter);
+    const list = orders.filter((o) => !filter || (filter === "verifikasi" ? o.payment_status === "menunggu_verifikasi" : o.status === filter));
+    const needVerify = orders.filter((o) => o.payment_status === "menunggu_verifikasi").length;
     const revenue = orders.filter((o) => o.status !== "dibatalkan").reduce((s, o) => s + o.total, 0);
     const chip = (v, l) => `<a class="chip ${filter === v ? "active" : ""}" href="#/admin/orders${v ? "?status=" + v : ""}">${l}${v ? ` (${orders.filter((o) => o.status === v).length})` : ""}</a>`;
     return `<section class="container section">
@@ -689,10 +752,10 @@
       ${adminNav("orders")}
       <div class="stats">
         <div><span>Total pesanan</span><strong>${orders.length}</strong></div>
-        <div><span>Perlu diproses</span><strong class="warn">${orders.filter((o) => o.status === "menunggu_pembayaran" || o.status === "diproses").length}</strong></div>
+        <div><span>Perlu verifikasi bayar</span><strong class="warn">${needVerify}</strong></div>
         <div><span>Omzet (tanpa batal)</span><strong>${rupiah(revenue)}</strong></div>
       </div>
-      <div class="chip-row mb">${chip("", "Semua")}${Object.entries(ORDER_STATUS).map(([k, v]) => chip(k, v)).join("")}</div>
+      <div class="chip-row mb">${chip("", "Semua")}<a class="chip ${filter === "verifikasi" ? "active" : ""}" href="#/admin/orders?status=verifikasi">⏳ Perlu Verifikasi (${needVerify})</a>${Object.entries(ORDER_STATUS).map(([k, v]) => chip(k, v)).join("")}</div>
       ${list.length ? list.map((o) => `<div class="order-card admin">
         <div class="order-head"><div><strong>${esc(o.id)}</strong> <span class="muted small">· ${fmtDate(o.created_at)}</span></div>
           <select data-order-status="${esc(o.id)}" class="status-select s-${esc(o.status)}">${Object.entries(ORDER_STATUS).map(([k, v]) => `<option value="${k}" ${o.status === k ? "selected" : ""}>${v}</option>`).join("")}</select></div>
@@ -703,8 +766,31 @@
           <div><ul class="mini-lines">${o.items.map((it) => `<li><span>${esc(it.name)} <span class="muted small">(${esc(it.color)}, ${esc(it.size)}) ×${it.qty}</span></span><span>${rupiah(it.price * it.qty)}</span></li>`).join("")}</ul>
             <div class="muted small">${esc(o.payment_method)} · Ongkir ${o.shipping_cost ? rupiah(o.shipping_cost) : "gratis"}${o.discount ? ` · Diskon ${rupiah(o.discount)} (${esc(o.voucher_code)})` : ""}</div>
             <div class="order-foot"><span>Total</span><strong>${rupiah(o.total)}</strong></div></div>
-        </div></div>`).join("") : `<div class="empty compact"><p class="muted">Belum ada pesanan${filter ? " dengan status ini" : ""}.</p></div>`}
+        </div>
+        ${adminPaymentRow(o)}</div>`).join("") : `<div class="empty compact"><p class="muted">Belum ada pesanan${filter ? " dengan status ini" : ""}.</p></div>`}
     </section>`;
+  }
+
+  function adminPaymentRow(o) {
+    const st = o.payment_status || "belum_bayar";
+    const match = o.paid_amount != null && o.paid_amount === o.total;
+    return `<div class="admin-pay">
+      <div class="admin-pay-info">
+        <span class="pay-chip p-${esc(st)}">${PAY_STATUS[st] || st}</span>
+        ${o.paid_amount != null ? `<span class="small">Nominal dibayar: <strong class="${match ? "ok" : "warn"}">${rupiah(o.paid_amount)}</strong> ${match ? "✓ sesuai tagihan" : "✗ tidak sesuai"}</span>` : ""}
+        ${o.payment_note && st === "ditolak" ? `<span class="small warn">Alasan: ${esc(o.payment_note)}</span>` : ""}
+      </div>
+      ${o.payment_proof ? `<a class="proof-link" data-proof-link="${esc(o.payment_proof)}" target="_blank" rel="noopener"><img class="proof-thumb sm" data-proof="${esc(o.payment_proof)}" alt="Bukti bayar ${esc(o.id)}"/><span class="small link">Buka bukti ↗</span></a>` : ""}
+      ${st === "menunggu_verifikasi" ? `<div class="row-gap"><button class="btn btn-primary btn-sm" data-pay-accept="${esc(o.id)}">✓ Terima Pembayaran</button><button class="btn btn-ghost btn-sm danger-btn" data-pay-reject="${esc(o.id)}">✗ Tolak</button></div>` : ""}
+    </div>`;
+  }
+
+  async function loadProofs() {
+    for (const el of $$("[data-proof]")) {
+      const url = await API.proofUrl(el.dataset.proof).catch(() => null);
+      if (url) { el.src = url; const a = el.closest("[data-proof-link]"); if (a) a.href = url; }
+      else el.replaceWith(Object.assign(document.createElement("span"), { className: "small muted", textContent: "(bukti tidak dapat dimuat)" }));
+    }
   }
 
   async function resizeImage(file, max = 1000) {
@@ -778,7 +864,7 @@
 
   const PAGES = {
     "": pageHome, shop: pageShop, product: pageProduct, cart: pageCart, checkout: pageCheckout,
-    success: pageSuccess, wishlist: pageWishlist, about: pageAbout,
+    success: pageSuccess, order: pageOrder, wishlist: pageWishlist, about: pageAbout,
     login: pageLogin, register: pageRegister, account: pageAccount, admin: pageAdmin
   };
 
@@ -811,6 +897,7 @@
     });
     $("#nav").classList.remove("open");
     if (route === "checkout") renderCheckoutTotals();
+    if ($("[data-proof]")) loadProofs();
     const prod = route === "product" && findProduct(parts[1]);
     document.title = (prod ? prod.name + " — " : "") + STORE_CONFIG.name;
     window.scrollTo({ top: 0 });
@@ -912,6 +999,17 @@
       try { await API.deleteProduct(t.dataset.delProduct); await reloadProducts(); render(); toast("Produk dihapus"); }
       catch (ex) { toast(ex.message, "err"); }
     }
+    if (t.dataset.payAccept) {
+      if (!confirm(`Terima pembayaran pesanan ${t.dataset.payAccept}? Pastikan nominal di bukti transfer sudah sesuai tagihan.`)) return;
+      try { await API.reviewPayment(t.dataset.payAccept, true); toast("Pembayaran diterima, status pesanan → Diproses"); render(); }
+      catch (ex) { toast(ex.message, "err"); }
+    }
+    if (t.dataset.payReject) {
+      const reason = prompt("Alasan penolakan (akan dilihat pembeli):", "Nominal pada bukti transfer tidak sesuai tagihan");
+      if (reason === null) return;
+      try { await API.reviewPayment(t.dataset.payReject, false, reason.trim() || "Bukti pembayaran tidak valid"); toast("Pembayaran ditolak"); render(); }
+      catch (ex) { toast(ex.message, "err"); }
+    }
     if (t.id === "addColor") $("#colorRows").insertAdjacentHTML("beforeend", colorRow({ name: "", hex: "#888888" }));
     if (t.dataset.removeColor !== undefined) t.closest(".color-row").remove();
     if (t.dataset.sizePreset) $("#productForm").elements.sizes.value = t.dataset.sizePreset;
@@ -937,12 +1035,24 @@
         pv.innerHTML = `<img src="${URL.createObjectURL(pendingImage)}" alt="Pratinjau foto"/>`;
       } catch (ex) { toast(ex.message, "err"); el.value = ""; }
     }
+    if (el.id === "proofInput" && el.files[0]) {
+      const pv = $("#proofPreview"); pv.src = URL.createObjectURL(el.files[0]); pv.hidden = false;
+    }
     if (el.dataset.orderStatus) {
       try {
         await API.updateOrderStatus(el.dataset.orderStatus, el.value);
         el.className = "status-select s-" + el.value;
         toast("Status pesanan diperbarui");
       } catch (ex) { toast(ex.message, "err"); render(); }
+    }
+  });
+
+  // format nominal pembayaran otomatis: 258000 -> 258.000
+  document.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el.name === "amount" && el.closest("#paymentForm")) {
+      const n = parseAmount(el.value);
+      el.value = Number.isFinite(n) ? n.toLocaleString("id-ID") : "";
     }
   });
 
@@ -1004,6 +1114,26 @@
       catch (ex) { toast(ex.message, "err"); }
     }
 
+    if (form.id === "paymentForm") {
+      const err = $("#payError");
+      const o = lastOrder && lastOrder.id === form.dataset.order ? lastOrder : await API.getOrder(form.dataset.order);
+      const amount = parseAmount(form.elements.amount.value);
+      const file = form.elements.proof.files[0];
+      err.hidden = true;
+      if (!Number.isFinite(amount) || amount <= 0) { err.textContent = "Isi nominal yang kamu bayar."; err.hidden = false; return; }
+      if (amount !== o.total) {
+        err.innerHTML = `<strong>Pembayaran ditolak.</strong> Nominal ${rupiah(amount)} tidak sesuai tagihan <strong>${rupiah(o.total)}</strong>. Pastikan nominal yang di input sesuai dengan tagihan.`;
+        err.hidden = false; return;
+      }
+      if (!file) { err.textContent = "Upload foto / screenshot bukti pembayaran."; err.hidden = false; return; }
+      if (file.size > 15 * 1024 * 1024) { err.textContent = "Ukuran file maksimal 15 MB."; err.hidden = false; return; }
+      try {
+        const updated = await busy($("#payBtn"), "Mengirim…", async () => API.submitPayment(o, amount, await resizeImage(file, 1600), me.id));
+        lastOrder = updated;
+        toast("Bukti pembayaran terkirim");
+        render();
+      } catch (ex) { err.innerHTML = esc(ex.message).replace("PEMBAYARAN DITOLAK:", "<strong>Pembayaran ditolak:</strong>"); err.hidden = false; }
+    }
     if (form.id === "productForm") {
       const err = $("#productError");
       const { product, errors } = readProductForm(form);
